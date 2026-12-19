@@ -1,177 +1,185 @@
-import { filmVertex, filmFragment, grainVertex, grainFragment } from './lighting.js'
+import { filmVertex, filmFragment, grainVertex, grainFragment } from './lighting.js?v=flight'
+import { cloudFragment } from './clouds.js'
 
-const hold = 15
-const dissolve = 2.4
+const bookmark = 'beyond-flight-v2'
+const route = [
+  { still: 9, flight: 14 },
+  { still: 9, flight: 14 },
+  { still: 10, flight: 10 },
+]
+const cycle = route.reduce((sum, leg) => sum + leg.still + leg.flight, 0)
 
-// One playhead for the camera, the shader and the scene controls. A direction
-// change during a dissolve can retrace the current shot without cutting away.
+function position(time) {
+  let local = time % cycle
+  for (const [a, leg] of route.entries()) {
+    if (local < leg.still + leg.flight) {
+      const phase = Math.max(0, (local - leg.still) / leg.flight)
+      const b = phase > 0 ? (a + 1) % route.length : a
+      // Labels and meter change at the midpoint of each journey.
+      const scene = phase < 0.5 ? a : b
+      const inbound = route[(scene + route.length - 1) % route.length].flight / 2
+      const elapsed = scene === a ? inbound + local : (phase - 0.5) * leg.flight
+      const progress = elapsed / (inbound + route[scene].still + route[scene].flight / 2)
+      return { a, b, phase, scene, progress }
+    }
+    local -= leg.still + leg.flight
+  }
+}
+
+function readTime() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(bookmark))?.time
+    if (Number.isFinite(saved) && saved >= 0 && saved < Number.MAX_SAFE_INTEGER) return saved
+  } catch {
+    /* Private browsing can deny access to storage. */
+  }
+  return 0
+}
+
+// The camera runs independently of the content panels, including their
+// scroll and dialog states. Save flight time, not a slide number or wall time.
 export function createCinema(canvas, frames, autoPlay, announce) {
   const meter = document.querySelector('.meter')
   const layer = canvas.parentElement
   const ready = frames.map(() => false)
   const failed = new Set()
-  let from = 0,
-    to = 0,
-    target = 0,
-    shown = 0
-  let time = 0,
-    travel = 0,
-    elapsed = 0,
-    previous = null
-  let playing = autoPlay,
-    visible = false,
-    pending = 0
+  let time = readTime()
+  let lastSave = time
+  let playing = autoPlay
+  let shown = -1
   let renderer,
-    starting = false
-  let surfaceStart = Infinity
+    pending = 0,
+    previous = null,
+    mappedAt = null
+  const surfaces = ['earth', 'earth-clouds'].map((name) => {
+    const image = new Image()
+    image.src = 'assets/' + name + '.jpg'
+    return image
+  })
+  let haveMaps = false
 
-  function display(index) {
-    if (index === shown) return
-    shown = index
-    frames.forEach((frame, i) => frame.classList.toggle('current', index === i))
-    announce(index)
-  }
-
-  function settle(index) {
-    from = to = index
-    travel = elapsed = 0
-    display(index)
-    startRenderer()
-  }
-
-  function step(offset) {
-    if (failed.size === frames.length) return
-    do {
-      target = (target + offset + frames.length) % frames.length
-    } while (failed.has(target))
-    elapsed = 0
-    if (ready[target] && !playing) settle(target)
-    refresh()
-  }
-
-  function advance(dt) {
-    if (from === to) {
-      if (target === from && ready[from]) {
-        elapsed += dt
-        if (elapsed >= hold) step(1)
-      }
-      if (!ready[target] || target === from) return
-      to = target
+  function save() {
+    try {
+      localStorage.setItem(bookmark, JSON.stringify({ time, playing }))
+    } catch {
+      /* Playback still works when storage is disabled. */
     }
-    travel += (target === from ? -dt : dt) / dissolve
-    if (travel <= 0) settle(from)
-    else if (travel >= 1) settle(to)
-    else display(travel < 0.5 ? from : to)
+    lastSave = time
+  }
+
+  function display(scene) {
+    if (shown === scene) return
+    shown = scene
+    frames.forEach((frame, index) => frame.classList.toggle('current', index === scene))
+    announce(scene)
   }
 
   function draw(now) {
     pending = 0
+    if (document.hidden) return
+    // Start the saved shot on its exact frame even if downloading a plate
+    // or compiling the shaders took several seconds on the first visit.
+    if (previous === null) {
+      const { a, b } = position(time)
+      if ([a, b].some((id) => !ready[id] && !failed.has(id))) return
+    }
     if (playing && previous !== null && now - previous < 14) {
-      pending = requestAnimationFrame(draw)
+      refresh()
       return
     }
-    const dt = previous === null ? 0 : Math.min(0.1, (now - previous) * 0.001)
+    if (previous !== null && playing) time += (now - previous) / 1000
     previous = now
-    if (playing) {
-      time += dt
-      advance(dt)
-    }
-    if (renderer && ready[from] && ready[to]) {
-      renderer.draw(from, to, travel, time, Math.min(1, Math.max(0, time - surfaceStart)))
+    const { a, b, phase, scene, progress } = position(time)
+    display(scene)
+    if (renderer && ready[a] && ready[b]) {
+      // Keep the camera paused in place while maps load on a still frame.
+      const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
+      renderer.draw(a, b, phase, time, mapped)
       canvas.classList.add('ready')
+    } else {
+      canvas.classList.remove('ready')
     }
-    const progress = playing ? (shown === from ? 0.15 + Math.min(1, elapsed / hold) * 0.85 : 0.15) : 1
-    meter.style.setProperty('--progress', progress.toFixed(3))
-    if (playing && !pending) pending = requestAnimationFrame(draw)
+    meter.style.setProperty('--progress', (0.1 + 0.9 * progress).toFixed(3))
+    if (time - lastSave >= 1) save()
+    if (playing) refresh()
   }
 
   function refresh() {
-    if (!visible || document.hidden) {
-      cancelAnimationFrame(pending)
-      previous = null
-      pending = 0
-    } else if (!pending) pending = requestAnimationFrame(draw)
+    if (!pending && !document.hidden) pending = requestAnimationFrame(draw)
   }
-
-  function startRenderer() {
-    if (starting || !playing || !visible || !ready[shown]) return
-    starting = true
+  function setPlaying(enabled) {
+    playing = enabled
+    layer.classList.toggle('still', !enabled)
+    previous = null
+    save()
+    refresh()
+  }
+  function setup() {
     try {
       renderer = createRenderer(canvas, frames)
-      if (!renderer) return // CSS still provides scene changes on non-WebGL devices.
+      if (!renderer) return
       frames.forEach((image, i) => {
         if (ready[i]) renderer.upload(i, image)
       })
-      const active = renderer
-      const maps = ['earth', 'earth-clouds'].map((name) => {
-        const image = new Image()
-        image.src = 'assets/' + name + '.jpg'
-        return image.decode().then(() => image)
-      })
-      Promise.all(maps)
-        .then((images) => {
-          if (renderer !== active) return
-          images.forEach((image, i) => renderer.upload(3 + i, image))
-          surfaceStart = time
-          refresh()
-        })
-        .catch(() => {}) // The underlying planet remains visible without the maps.
+      if (haveMaps) surfaces.forEach((image, i) => renderer.upload(3 + i, image))
     } catch (error) {
       console.warn('Using the photographic backgrounds.', error)
       renderer = null
     }
-  }
-
-  function setPlaying(enabled) {
-    playing = enabled
-    layer.classList.toggle('still', !enabled)
-    if (!enabled) target = shown
-    previous = null
-    startRenderer()
     refresh()
   }
-  setPlaying(autoPlay)
+
+  display(position(time).scene)
+  layer.classList.toggle('still', !playing)
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault()
+    renderer = null
+    canvas.classList.remove('ready')
+  })
+  canvas.addEventListener('webglcontextrestored', setup)
   frames.forEach((image, i) => {
     image
       .decode()
       .then(() => {
         ready[i] = true
-        if (target === i && (!playing || failed.has(shown))) settle(i)
-        if (renderer) renderer.upload(i, image)
-        else startRenderer()
+        renderer?.upload(i, image)
         refresh()
       })
       .catch(() => {
         failed.add(i)
-        if (target === i) step(1)
-        if (shown === i) {
-          const fallback = ready.indexOf(true)
-          if (fallback !== -1) settle(fallback)
-        }
+        refresh()
       })
   })
-  canvas.addEventListener('webglcontextlost', (event) => {
-    event.preventDefault()
-    canvas.classList.remove('ready')
-    renderer = null
-    surfaceStart = Infinity
-  })
-  canvas.addEventListener('webglcontextrestored', () => {
-    starting = false
-    startRenderer()
-    refresh()
-  })
+  Promise.all(surfaces.map((image) => image.decode()))
+    .then(() => {
+      surfaces.forEach((image, i) => renderer?.upload(3 + i, image))
+      haveMaps = true
+      mappedAt = time
+      refresh()
+    })
+    .catch(() => {
+      /* Retain the original terrain. */
+    })
+  setup()
   new ResizeObserver(() => {
     renderer?.resize()
     refresh()
   }).observe(canvas)
-  new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting
-    startRenderer()
-    refresh()
-  }).observe(canvas)
-  document.addEventListener('visibilitychange', refresh)
-  return { step, setPlaying }
+
+  function leave() {
+    cancelAnimationFrame(pending)
+    pending = 0
+    previous = null
+    save()
+  }
+  window.addEventListener('pagehide', leave)
+  window.addEventListener('pageshow', refresh)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) leave()
+    else refresh()
+  })
+  refresh()
+  return { setPlaying }
 }
 
 function createRenderer(canvas, frames) {
@@ -206,10 +214,13 @@ function createRenderer(canvas, frames) {
     return { result, uniforms }
   }
   const film = program(filmVertex, filmFragment)
+  const banks = program(filmVertex, cloudFragment)
   const grains = program(grainVertex, grainFragment)
   const u = film.uniforms
   gl.useProgram(film.result)
-  ;[u.outgoing, u.incoming, u.earth, u.clouds, u.turbulence].forEach((slot, i) => gl.uniform1i(slot, i))
+  ;[u.outgoing, u.incoming, u.earth, u.clouds, u.turbulence, u.atmosphere].forEach((slot, i) =>
+    gl.uniform1i(slot, i),
+  )
 
   const maps = Array.from({ length: 6 }, (_, i) => {
     const texture = gl.createTexture()
@@ -220,10 +231,39 @@ function createRenderer(canvas, frames) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]))
     return texture
   })
-  const noise = new Uint8Array(256 * 256)
-  for (let i = 0; i < noise.length; i++) noise[i] = Math.floor(Math.random() * 256)
+  // Repeatable fields keep the same storm and shafts of light on reload.
+  let seed = 1459
+  function randomByte() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed >>> 24
+  }
+  const noise = Uint8Array.from({ length: 256 * 256 }, randomByte)
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 256, 0, gl.RED, gl.UNSIGNED_BYTE, noise)
   gl.generateMipmap(gl.TEXTURE_2D)
+  const density = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_3D, density)
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.R8,
+    64,
+    64,
+    64,
+    0,
+    gl.RED,
+    gl.UNSIGNED_BYTE,
+    Uint8Array.from({ length: 64 ** 3 }, randomByte),
+  )
+  const vapor = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, vapor)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+    gl.texParameteri(gl.TEXTURE_2D, axis, gl.CLAMP_TO_EDGE)
+  const buffer = gl.createFramebuffer()
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffer)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vapor, 0)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   function upload(index, image) {
     gl.bindTexture(gl.TEXTURE_2D, maps[index])
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
@@ -232,14 +272,22 @@ function createRenderer(canvas, frames) {
 
   // Reproduce CSS object-fit:cover in image space, including the extra sky
   // above the planet on short phones. Light anchors stay in source coordinates.
-  let crop, pixelRatio
+  let crop, pixelRatio, cloudWidth, cloudHeight
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight
-    pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2200000 / (w * h)))
+    if (!w || !h) return
+    pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2000000 / (w * h)))
     canvas.width = Math.round(w * pixelRatio)
     canvas.height = Math.round(h * pixelRatio)
     gl.viewport(0, 0, canvas.width, canvas.height)
+    // The volume only contains low frequency detail. Keep the rest of the
+    // frame at full resolution, including project typography and stars.
+    const ratio = Math.min(0.5, Math.sqrt(112000 / (canvas.width * canvas.height)))
+    cloudWidth = Math.max(1, Math.round(canvas.width * ratio))
+    cloudHeight = Math.max(1, Math.round(canvas.height * ratio))
+    gl.bindTexture(gl.TEXTURE_2D, vapor)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cloudWidth, cloudHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
     crop = frames.map((image) => {
       const [x, y] = getComputedStyle(image)
         .objectPosition.split(' ')
@@ -256,6 +304,20 @@ function createRenderer(canvas, frames) {
   }
   resize()
   function draw(a, b, p, t, blend) {
+    if (!crop) return
+    const inCloud = a !== b && (a === 0 ? p < 0.625 : a === 1 ? p > 0.19 && p < 0.92 : true)
+    if (inCloud) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, buffer)
+      gl.viewport(0, 0, cloudWidth, cloudHeight)
+      gl.useProgram(banks.result)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_3D, density)
+      gl.uniform1i(banks.uniforms.field, 0)
+      gl.uniform3f(banks.uniforms.leg, a, p, canvas.width / canvas.height)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.viewport(0, 0, canvas.width, canvas.height)
+    }
     gl.useProgram(film.result)
     ;[a, b, 3, 4, 5].forEach((index, i) => {
       gl.activeTexture(gl.TEXTURE0 + i)
@@ -267,14 +329,18 @@ function createRenderer(canvas, frames) {
     gl.uniform1f(u.clock, t)
     gl.uniform1f(u.phase, p)
     gl.uniform1f(u.mapped, blend)
+    gl.activeTexture(gl.TEXTURE5)
+    gl.bindTexture(gl.TEXTURE_2D, vapor)
+    gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     const mix = p * p * (3 - 2 * p)
     const weight = (id) => (a === id ? 1 - mix : 0) + (b === id ? mix : 0)
     gl.useProgram(grains.result)
+    gl.uniform2f(grains.uniforms.travel, a, p)
     gl.uniform4f(grains.uniforms.wind, t, weight(1), weight(2), pixelRatio)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
-    gl.drawArrays(gl.POINTS, 0, 265)
+    gl.drawArrays(gl.POINTS, 0, 3 * 265)
     gl.disable(gl.BLEND)
   }
   return { resize, upload, draw }

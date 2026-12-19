@@ -1,4 +1,5 @@
-import { createCinema } from './cinema.js'
+import { initChapters } from './chapters.js'
+import { createCinema } from './cinema.js?v=flight'
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]
@@ -56,8 +57,6 @@ const en = {
   code: 'Source code',
   nav: 'Main navigation',
   scenes: 'Background scenes',
-  prev: 'Previous scene',
-  next: 'Next scene',
   sound: 'Play ambient sound',
   close: 'Close',
 }
@@ -111,7 +110,6 @@ function setLanguage(useEnglish) {
   language.textContent = local(['EN', '中'])
   language.lang = local(['en', 'zh-CN'])
   language.setAttribute('aria-label', local(['Switch to English', '切换到中文']))
-  $('.scroll').setAttribute('aria-label', t.scroll)
   describeScene()
   reflectSound()
   reflectMotion()
@@ -139,35 +137,6 @@ function setMotion(value) {
 }
 motion.addEventListener('click', () => setMotion(!playing))
 reduced.addEventListener('change', () => setMotion(!reduced.matches))
-
-const stepScene = cinema.step
-$('#prev').addEventListener('click', () => stepScene(-1))
-$('#next').addEventListener('click', () => stepScene(1))
-$('.reel').addEventListener('keydown', (event) => {
-  if (event.key === 'ArrowLeft') stepScene(-1)
-  if (event.key === 'ArrowRight') stepScene(1)
-})
-let swipeStart = null
-$('.hero').addEventListener(
-  'touchstart',
-  (event) => {
-    swipeStart = event.touches.length === 1 ? event.touches[0] : null
-  },
-  { passive: true },
-)
-$('.hero').addEventListener(
-  'touchend',
-  (event) => {
-    if (!swipeStart) return
-    const last = event.changedTouches[0]
-    const dx = last.clientX - swipeStart.clientX
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(last.clientY - swipeStart.clientY) * 2) {
-      stepScene(dx < 0 ? 1 : -1)
-    }
-    swipeStart = null
-  },
-  { passive: true },
-)
 
 // The ambient chord is synthesized locally and only starts after a click.
 let context, master
@@ -251,21 +220,7 @@ modal.addEventListener('click', (event) => {
     modal.close()
 })
 
-const links = $$('nav a')
-const sections = links.map((link) => document.querySelector(link.hash))
-const mast = $('.mast')
-function trackSection() {
-  mast.classList.toggle('solid', scrollY > 25)
-  let index = sections.findLastIndex((section) => section.getBoundingClientRect().top <= innerHeight * 0.36)
-  if (scrollY + innerHeight >= document.documentElement.scrollHeight - 4) index = 2
-  links.forEach((link, i) => {
-    if (i === index) link.setAttribute('aria-current', 'location')
-    else link.removeAttribute('aria-current')
-  })
-}
-window.addEventListener('scroll', trackSection, { passive: true })
-window.addEventListener('resize', trackSection)
-trackSection()
+initChapters()
 
 // A long exposure around the pole for the Canvas project cover.
 function drawTrails() {

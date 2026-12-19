@@ -11,6 +11,8 @@ precision highp float;
 in vec2 screen;
 out vec4 color;
 uniform sampler2D outgoing, incoming, earth, clouds, turbulence;
+uniform sampler2D atmosphere;
+uniform bool inCloud;
 uniform ivec2 shots;
 uniform float clock, phase, mapped;
 uniform vec4 rectA, rectB;
@@ -146,46 +148,168 @@ vec3 desert(vec3 base,vec2 uv) {
   return base;
 }
 
-vec2 lightCenter(int id,vec4 rect) {
-  vec2 point=id==0 ? vec2(.74972,.41037) : (id==1 ? vec2(.61443,.64262) : vec2(.74859,.13416));
-  return clamp((point-rect.xy)/rect.zw,vec2(.14,.1),vec2(.90,.76));
+// Pixel coordinates on the view plane are projected through a pinhole. Use
+// one focal length in both axes, even when a portrait crop is very narrow.
+mat2 turn(float angle) {
+  float s=sin(angle), c=cos(angle);
+  return mat2(c,s,-s,c);
 }
-vec3 photograph(sampler2D source,int id,vec4 rect,float movement,float blur) {
+float ease(float x) {
+  x=saturate(x);
+  return x*x*x*(x*(x*6.-15.)+10.);
+}
+vec2 viewRay(vec4 rect,int id,float lens,float pitch,float bank,vec2 center) {
   float drift=clock*.135+float(id)*1.65;
-  float scale=1.019+.014*sin(drift)+.093*abs(movement);
+  float scale=1.019+.014*sin(drift);
   vec2 focus=vec2(.68+.1*cos(.83*drift),.47+.11*sin(.78*drift));
-  vec2 view=focus+(screen-focus)/scale;
-  view.x+=movement*.017;
-  vec2 uv=view*rect.zw+rect.xy;
-  vec3 plate=texture(source,uv,blur).rgb;
-  vec3 lit;
-  if(id==0) lit=glacial(plate,uv,blur);
-  else if(id==1) lit=orbital(plate,uv,blur);
-  else lit=desert(plate,uv);
-  // Keep the brightest details diffuse while pulling focus across the cut.
-  lit=mix(lit,plate,smoothstep(1.,4.,blur)*.81);
-  if(rect.y<0.) lit=mix(vec3(.027,.051,.094),lit,smoothstep(0.,.1,uv.y));
-  return lit;
+  vec2 film=(focus+(screen-focus)/scale)*rect.zw+rect.xy;
+  vec3 ray=vec3(turn(bank)*((film-center)*aspect)/lens,1.36);
+  ray.yz=turn(-pitch)*ray.yz;
+  return center+ray.xy*1.36/(aspect*max(.5,ray.z));
+}
+vec3 stars(vec2 v) {
+  float n=noiseAt(v*362.);
+  float speck=max(n-.857,.0);
+  float band=mist(vec2(v.x*1.7,(v.y+.36*v.x)*4.6));
+  return vec3(.008,.016,.036)+vec3(.047,.073,.104)*sq(band)
+         +vec3(.57,.77,1.)*sq(speck)*48.;
+}
+vec3 mountains(sampler2D frame,vec2 uv,vec3 sky) {
+  vec3 rock=textureLod(frame,uv,0.).rgb;
+  // Above the source frame continue the same celestial sphere to the zenith.
+  vec2 moon=(uv-vec2(1.10283,-.34239))*aspect/1.01898;
+  float rim=abs(length(moon)-1.);
+  vec3 extension=sky+vec3(.24,.52,.78)*exp2(-rim*74.);
+  if(length(moon)<1.) extension+=vec3(.024,.064,.101);
+  rock=mix(extension,rock,smoothstep(-.005,.083,uv.y));
+  return glacial(rock,uv,0.);
+}
+
+// Extend the orbital panorama around the planet. Surface, airglow and the
+// station use the same centre of rotation; there is no cut between them.
+const vec2 earthCenter=vec2(1.09929,3.70606);
+const float earthRadius=3.21067;
+vec3 limb(vec2 coord,vec3 space,vec2 sun) {
+  vec2 disk=(coord-earthCenter)*aspect/earthRadius;
+  float edge=(1.-length(disk))*earthRadius;
+  vec3 light=vec3(1.,.572,.29);
+  float scatter=haze((coord-sun)*aspect,.29);
+  vec3 result=space;
+  if(edge>0.) {
+    vec3 normal=surfaceNormal(disk);
+    vec2 atlas=longitudeLatitude(normal,.67-clock*.00086);
+    vec2 cloudsUV=atlas+vec2(.0003,.001);
+    float cover=textureLod(clouds,atlas,.16).r;
+    float relief=cover-textureLod(clouds,cloudsUV,.58).r;
+    vec3 coast=textureLod(earth,atlas,.45).rgb;
+    float diffuse=smoothstep(-.13,.725,normal.z);
+    vec3 sea=vec3(.061,.17,.285)+coast*vec3(.39,.33,.29);
+    vec3 white=vec3(.59,.72,.83)+light*scatter*.42;
+    vec3 world=mix(sea,white,clamp(cover+relief*.57,.0,1.)*mapped);
+    world*=.97-.53*diffuse;
+    result=mix(result,world,smoothstep(.0,.006,edge));
+  }
+  result+=vec3(.15,.42,.96)*exp2(-abs(edge)*44.)*.73;
+  result+=vec3(.43,.66,.91)*exp2(-abs(edge)*234.);
+  result+=light*scatter*(.14+.43*exp2(-abs(edge)*14.));
+  return result;
+}
+vec3 solar(vec2 delta) {
+  return vec3(1.,.52,.23)*(.24*haze(delta,.145)+.18*haze(delta*vec2(.2,9.),.061))
+       +vec3(1.,.79,.53)*(.57*haze(delta,.046)+.86*haze(delta,.016));
+}
+vec3 launch(float p) {
+  float rise=ease(p/.59);
+  float roll=sin(3.14159265*rise);
+  float track=1.-ease((p-.375)/.625);
+  vec2 ground=viewRay(rectA,0,1.+.41*rise,-.38*rise,-.052*roll,vec2(.64,.49));
+  ground.x-=rise*.155+.27*ease((p-.224)/.375);
+  vec2 orbit=viewRay(rectB,1,1.+.10*track,0.,0.,vec2(.62,.65));
+  float angle=-.362*track;
+  vec2 planet=earthCenter+turn(angle)*((orbit-earthCenter)*aspect)/aspect;
+  vec3 sky=stars((orbit-vec2(.0,.69))*aspect+vec2(-.42*track,-.27*rise));
+  vec3 low=mountains(outgoing,ground,sky);
+  float day=ease((p-.19)/.382);
+  // The distant peaks fall behind a bank of high-altitude haze. Its leading
+  // edge follows the curved horizon as we gain altitude.
+  float sunAngle=angle*.54*(1.-smoothstep(.305,.59,p));
+  vec2 sun=earthCenter+turn(sunAngle)*((vec2(.61443,.64262)-earthCenter)*aspect)/aspect;
+  vec3 high=limb(planet,sky,sun);
+  vec2 glow=(planet-sun)*aspect;
+  float sunTravel=ease((p-.49)/.145);
+  high+=solar(glow)*(1.-sunTravel);
+  float stripe=length((planet-earthCenter)*aspect)-earthRadius;
+  float skyway=day*(1.-day)*4.;
+  float wave=mist(planet*vec2(4.,12.)+vec2(.23*clock,-.08*clock));
+  float spread=exp2(-abs(stripe)*6.)*(.42+.67*wave);
+  float through=smoothstep(.0,1.,day+skyway*(-stripe*.32+.23*(wave-.5)));
+  // The far disk must be occluded by the nearer horizon, not ghost through it.
+  float edge=length((ground-vec2(1.10283,-.34239))*aspect)-1.01898;
+  float disk=(1.-smoothstep(-.03,.08,edge))*(1.-smoothstep(.34,.425,ground.y));
+  float occlusion=(1.-smoothstep(-.018,.012,stripe))*smoothstep(.228,.318,p);
+  through=mix(through,max(occlusion,smoothstep(.445,.595,p)),disk);
+  vec3 world=mix(low,high,through);
+  world+=skyway*spread*vec3(.29,.46,.62);
+  // We enter the station's field from the open side of the ring.
+  if(p>.45) {
+    vec3 station=orbital(textureLod(incoming,planet,0.).rgb,planet,0.);
+    float gate=smoothstep(.418,.519,planet.x)*(1.-smoothstep(.924,1.,planet.y));
+    float land=smoothstep(.45,.63,p);
+    float overlay=mix(gate,1.,ease((p-.74)/.26))*land;
+    world=mix(world,station,overlay);
+  }
+  return world;
+}
+vec3 reentry(float p) {
+  // Bank beneath the truss and follow the tangent into the weather layer.
+  float dive=ease(p/.64);
+  vec2 approach=viewRay(rectA,1,exp2(2.65*dive),.10*dive,-.15*dive,vec2(.488,.728));
+  vec3 orbit=orbital(textureLod(outgoing,approach,0.).rgb,approach,0.);
+  float descend=1.-ease((p-.428)/.572);
+  vec2 canyon=viewRay(rectB,2,1.+.81*descend,-.138*descend,.037*descend,vec2(.68,.515));
+  vec3 valley=desert(textureLod(incoming,canyon,0.).rgb,canyon);
+  // Extinction hides both landscapes inside the cloud deck. Only scattered
+  // light survives in the gap; the two horizons never overlap.
+  float layer=mist(approach*vec2(13.,22.)+vec2(.09*clock,.06*clock));
+  float depth=p+.055*(layer-.5)+.084*(screen.y-.5);
+  vec3 dustLight=mix(vec3(.39,.565,.73),vec3(.89,.375,.133),smoothstep(.40,.66,p));
+  vec3 result=mix(orbit,dustLight,smoothstep(.295,.50,depth));
+  return mix(result,valley,smoothstep(.502,.733,depth));
+}
+vec3 crossing(float p) {
+  // Follow the same wind across the ridge as ochre grit turns to snow.
+  float drift=ease(p);
+  vec2 ridge=viewRay(rectA,2,1.+.57*drift,-.074*drift,.042*drift,vec2(.62,.55));
+  vec2 ice=viewRay(rectB,0,1.+.24*(1.-drift),.055*(1.-drift),-.031*(1.-drift),vec2(.715,.46));
+  ridge.x-=.19*drift;
+  ice.x+=.043*(1.-drift);
+  vec3 warm=desert(textureLod(outgoing,ridge,0.).rgb,ridge);
+  vec3 cold=mountains(incoming,ice,stars(ice*aspect));
+  float plume=mist(ice*vec2(13.,4.)+vec2(p*6.5,.18*clock));
+  float depth=p+(.5-screen.x)*.39+(plume-.5)*.14;
+  vec3 fog=mix(vec3(.72,.278,.086),vec3(.193,.326,.465),smoothstep(.317,.667,p));
+  float exposure=exp2(-sq((depth-.49)/.164));
+  fog*=.42+.68*plume;
+  vec2 sunPath=mix(vec2(.76,.19),vec2(.756,.412),ease((p-.18)/.55));
+  vec2 light=(screen-sunPath)*vec2(2.*rectA.z/rectA.w,1.);
+  fog+=gold*.66*haze(light,.23);
+  vec3 path=mix(mix(warm,fog,smoothstep(.342,.492,depth)),cold,smoothstep(.50,.674,depth));
+  return path+.12*gold*exposure*plume*haze(light*vec2(.26,8.),.082);
 }
 void main() {
-  // Quintic acceleration drives the dolly, with a shorter exposure
-  // dissolve inside it. Both position and velocity match at the edit.
-  float p=phase*phase*phase*(phase*(phase*6.-15.)+10.);
-  float focusLoss=4.*p*(1.-p);
-  float direction=shots.y==(shots.x+1)%3 ? 1. : -1.;
-  float defocus=sq(focusLoss)*4.35;
-  vec3 result=photograph(outgoing,shots.x,rectA,direction*p,defocus*(.75+.5*p));
-  if(shots.x!=shots.y) {
-    vec3 next=photograph(incoming,shots.y,rectB,direction*(p-1.),defocus*(1.25-.5*p));
-    float lightBias=(luminance(next)-luminance(result))*.11;
-    float pan=direction*(screen.x-.5)*.31;
-    float blend=smoothstep(.09,.91,p+focusLoss*(pan+lightBias));
-    result=sqrt(mix(result*result,next*next,blend));
-    vec2 center=mix(lightCenter(shots.x,rectA),lightCenter(shots.y,rectB),smoothstep(.07,.93,p));
-    vec2 flare=(screen-center)*vec2(rectA.z*2./rectA.w,1.);
-    float veil=.29*haze(flare,.385)+.28*haze(flare,.134)
-              +.135*exp2(-abs(flare.y)*28.)*haze(flare,.61);
-    result+=vec3(1.,.72,.52)*veil*sq(focusLoss);
+  vec3 result;
+  if(shots.x==shots.y) {
+    vec2 uv=viewRay(rectA,shots.x,1.,0.,0.,vec2(.5));
+    vec3 base=textureLod(outgoing,uv,0.).rgb;
+    if(shots.x==0) result=mountains(outgoing,uv,stars(uv*aspect));
+    else if(shots.x==1) result=orbital(base,uv,0.);
+    else result=desert(base,uv);
+  } else if(shots.x==0) result=launch(phase);
+  else if(shots.x==1) result=reentry(phase);
+  else result=crossing(phase);
+  if(inCloud) {
+    vec4 cloud=texture(atmosphere,vec2(screen.x,1.-screen.y));
+    result=result*(1.-cloud.a)+cloud.rgb;
   }
   // A soft shoulder on the highlights avoids hard white clipping.
   vec3 excess=max(vec3(0.),result-.83);
@@ -196,20 +320,29 @@ void main() {
 export const grainVertex = `#version 300 es
 precision highp float;
 uniform vec4 wind;
+uniform vec2 travel;
 out vec4 tint;
 float random(float seed) { return fract(43758.5453*sin(seed)); }
 void main() {
   float i=float(gl_VertexID)+.1;
-  float t=wind.x, orbit=wind.y, dust=wind.z;
+  // Each field has an independent velocity. Only its opacity changes at a
+  // boundary, so grains don't accelerate with the number of completed loops.
+  int group=gl_VertexID%3;
+  float t=wind.x, orbit=group==1?1.:0., dust=group==2?1.:0.;
+  float weight=group==0?1.-wind.y-wind.z:group==1?wind.y:wind.z;
   float depth=random(i*23.35);
   vec2 pos=vec2(random(i*3.37),random(i*6.78));
   vec2 flow=mix(vec2(.009,-.026),vec2(-.093,.009),dust)*(1.-orbit);
-  pos=fract(pos+t*flow*(.13+depth*depth)+.003*vec2(sin(i+t),cos(i+t*.46))*(1.-orbit));
+  float u=travel.y;
+  float speed=sin(3.14159265*u);
+  vec2 motion=travel.x<.5?vec2(.1,-1.8):travel.x<1.5?vec2(.13,1.6):vec2(1.91,-.19);
+  pos=fract(pos+t*flow*(.13+depth*depth)+motion*depth*speed*speed
+      +.003*vec2(sin(i+t),cos(i+t*.46))*(1.-orbit));
   float pulse=.52+.48*sin(t*(.65+depth)+i);
   float alpha=(.11+.47*depth)*pulse;
   alpha*=mix(.36+.64*(1.-pos.y),smoothstep(.3,.7,pos.y),orbit);
   alpha*=mix(1.,smoothstep(.12,.55,1.-pos.y),dust);
-  tint=vec4(mix(vec3(.64,.82,1.),vec3(1.,.49,.16),dust),alpha);
+  tint=vec4(mix(vec3(.64,.82,1.),vec3(1.,.49,.16),dust),alpha*weight*(1.-.76*speed));
   gl_PointSize=wind.w*(1.35+pow(depth,4.)*mix(3.1,1.5,orbit));
   gl_Position=vec4(pos*2.-1.,0.,1.);
 }`
