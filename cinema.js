@@ -1,5 +1,7 @@
-import { filmVertex, filmFragment, grainVertex, grainFragment } from './lighting.js?v=flight'
-import { cloudFragment } from './clouds.js'
+import { filmVertex, filmFragment } from './lighting.js?v=weather'
+import { createWeather, weatherAt } from './weather.js'
+import { createStation } from './station.js'
+import { cloudFragment } from './clouds.js?v=weather'
 
 const bookmark = 'beyond-flight-v2'
 const route = [
@@ -185,8 +187,8 @@ export function createCinema(canvas, frames, autoPlay, announce) {
 function createRenderer(canvas, frames) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
-    antialias: false,
-    depth: false,
+    antialias: true,
+    depth: true,
     stencil: false,
     powerPreference: 'low-power',
   })
@@ -215,7 +217,8 @@ function createRenderer(canvas, frames) {
   }
   const film = program(filmVertex, filmFragment)
   const banks = program(filmVertex, cloudFragment)
-  const grains = program(grainVertex, grainFragment)
+  const weather = createWeather(gl, program)
+  const station = createStation(gl, program)
   const u = film.uniforms
   gl.useProgram(film.result)
   ;[u.outgoing, u.incoming, u.earth, u.clouds, u.turbulence, u.atmosphere].forEach((slot, i) =>
@@ -272,12 +275,13 @@ function createRenderer(canvas, frames) {
 
   // Reproduce CSS object-fit:cover in image space, including the extra sky
   // above the planet on short phones. Light anchors stay in source coordinates.
-  let crop, pixelRatio, cloudWidth, cloudHeight
+  let crop, stacked, cloudWidth, cloudHeight
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight
     if (!w || !h) return
-    pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2000000 / (w * h)))
+    stacked = getComputedStyle(canvas).getPropertyValue('--stacked').trim() === '1'
+    const pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2000000 / (w * h)))
     canvas.width = Math.round(w * pixelRatio)
     canvas.height = Math.round(h * pixelRatio)
     gl.viewport(0, 0, canvas.width, canvas.height)
@@ -305,7 +309,9 @@ function createRenderer(canvas, frames) {
   resize()
   function draw(a, b, p, t, blend) {
     if (!crop) return
-    const inCloud = a !== b && (a === 0 ? p < 0.625 : a === 1 ? p > 0.19 && p < 0.92 : true)
+    const air = weatherAt(a, b, p)
+    const inCloud =
+      air.snow + air.dust > 0 || (a !== b && (a === 0 ? p < 0.625 : a === 1 ? p > 0.19 && p < 0.92 : true))
     if (inCloud) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, buffer)
       gl.viewport(0, 0, cloudWidth, cloudHeight)
@@ -314,6 +320,7 @@ function createRenderer(canvas, frames) {
       gl.bindTexture(gl.TEXTURE_3D, density)
       gl.uniform1i(banks.uniforms.field, 0)
       gl.uniform3f(banks.uniforms.leg, a, p, canvas.width / canvas.height)
+      gl.uniform3f(banks.uniforms.storm, t, air.snow, air.dust)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, canvas.width, canvas.height)
@@ -333,15 +340,8 @@ function createRenderer(canvas, frames) {
     gl.bindTexture(gl.TEXTURE_2D, vapor)
     gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
-    const mix = p * p * (3 - 2 * p)
-    const weight = (id) => (a === id ? 1 - mix : 0) + (b === id ? mix : 0)
-    gl.useProgram(grains.result)
-    gl.uniform2f(grains.uniforms.travel, a, p)
-    gl.uniform4f(grains.uniforms.wind, t, weight(1), weight(2), pixelRatio)
-    gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
-    gl.drawArrays(gl.POINTS, 0, 3 * 265)
-    gl.disable(gl.BLEND)
+    weather(air, t)
+    station(a, b, p, t, inCloud, stacked)
   }
   return { resize, upload, draw }
 }

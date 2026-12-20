@@ -47,6 +47,15 @@ vec2 longitudeLatitude(vec3 n,float turns) {
 vec3 surfaceNormal(vec2 disk) {
   return vec3(disk.x,-disk.y,sqrt(max(0.,1.-dot(disk,disk))));
 }
+// Warped, elongated noise follows the prevailing wind along the ridges.
+// Far spindrift is backlit, close sheets pass in front of the traveller.
+float streamers(vec2 point,float speed) {
+  vec2 q=point+vec2(clock*speed,0.);
+  float roll=mist(q*.42+vec2(-.17*clock,.24*clock));
+  q.y+=1.7*(roll-.5);
+  q.x+=.3*sin(.39*clock+q.y*.6);
+  return smoothstep(.39,.82,.64*mist(q)+.36*roll);
+}
 vec3 glacial(vec3 plate,vec2 uv,float blur) {
   vec2 sun=(uv-vec2(.74972,.41037))*aspect;
   vec2 disk=(uv-vec2(1.10283,-.34239))*aspect/1.01898;
@@ -88,38 +97,17 @@ vec3 glacial(vec3 plate,vec2 uv,float blur) {
   base+=gold*(haze(sun,.154)*(.06+.265*shaft)+.125*streak)*strength;
   base+=vec3(1.,.72,.47)*.26*haze(sun,.042)*strength;
   base+=gold*(beacon(uv,vec2(.40417,.62007),0.)+beacon(uv,vec2(.64374,.55017),.22));
-  return base;
-}
-
-vec3 orbital(vec3 base, vec2 uv, float blur) {
-  vec2 sun=(uv-vec2(.61443,.64262))*aspect;
-  vec2 disk=(uv-vec2(1.09929,3.70606))*aspect/3.21067;
-  float altitude=1.-length(disk);
-  // Only illuminate the unobstructed hemisphere below the truss.
-  float windowMask=1.-smoothstep(.762,.802,uv.x);
-  windowMask*=1.-smoothstep(.60,.67,uv.x)*(1.-smoothstep(.68,.75,uv.y-.66*(uv.x-.64)));
-  windowMask*=1.-smoothstep(.89,.99,uv.y+(.93*max(0.,uv.x-.65)));
-  float influence=windowMask*smoothstep(.004,.036,altitude);
-  if(influence>0. && mapped>0.) {
-    vec3 normal=surfaceNormal(disk);
-    vec2 coord=longitudeLatitude(normal,.67-clock*.00086);
-    float deck=textureLod(clouds,coord,.0+blur).r;
-    float relief=deck-textureLod(clouds,coord+vec2(-.0009,-.001),.35+blur).r;
-    float sunrise=exp2(-sq((uv.x-.595+.38*(uv.y-.65))/.143));
-    vec3 sea=vec3(.044,.133,.232)+vec3(.45,.21,.082)*sunrise;
-    vec3 light=mix(vec3(.44,.59,.78),vec3(1.,.77,.57),sunrise);
-    vec3 liveClouds=mix(sea,light,saturate(deck*.96+relief*.5));
-    base=mix(base,liveClouds,.69*mapped*influence);
+  if(uv.y>.35) {
+    float streaks=streamers(uv*vec2(13.,49.)+vec2(0.,uv.x*2.1),1.67);
+    float ridge=exp2(-sq((uv.y-.61+.12*(uv.x-.62))/.084));
+    float frost=streamers(uv*vec2(9.,26.),2.56);
+    float nearField=smoothstep(.6,.87,uv.y)*(1.-smoothstep(.9,1.08,uv.y));
+    float light=haze(sun,.48);
+    float suit=1.-.92*haze((uv-vec2(.76,.665))*vec2(3.6,1.),.118);
+    vec3 tint=mix(vec3(.38,.62,.83),vec3(1.16,.9,.67),light);
+    base=mix(base,tint,(.5*ridge*streaks*suit+.28*nearField*frost));
+    base+=vec3(.83,.9,1.)*.08*streaks*smoothstep(.35,.6,uv.y);
   }
-  float exposure=.5+.5*sin(clock*.32);
-  float metal=smoothstep(.015,.34,base.r-base.b);
-  float sweep=haze((uv-vec2(.73+.15*sin(clock*.22),.35))*vec2(1.,.22),.089);
-  base+=metal*gold*(.23*sweep-.045);
-  base+=vec3(.17,.39,.84)*exp2(-abs(altitude)*380.)*windowMask*(.28+.38*exposure);
-  float diffraction=exp2(-abs(sun.y)*120.)*haze(sun,.31);
-  base+=vec3(1.,.54,.21)*(haze(sun,.125)*.32+.22*diffraction)*(.55+.94*exposure);
-  base+=vec3(1.,.24,.07)*(beacon(uv,vec2(.64149,.04735),0.)
-    +beacon(uv,vec2(.73055,.24464),.28)+beacon(uv,vec2(.6522,.36077),.57));
   return base;
 }
 
@@ -144,6 +132,16 @@ vec3 desert(vec3 base,vec2 uv) {
   float beam=exp2(-sq((lamps.y+.028*lamps.x)/(.016+.16*abs(lamps.x))));
   base+=vec3(1.,.64,.27)*(.24*haze(lamps*vec2(.48,1.),.033)
     +forward*beam*(.16+.46*nearDust)*haze(lamps,.208));
+  if(uv.y>.27) {
+    float bank=streamers(uv*vec2(11.,14.)+vec2(0.,uv.x*3.1),.88);
+    float gust=streamers(uv*vec2(17.,53.)+vec2(0.,uv.x*7.8),3.78);
+    float dune=exp2(-sq((uv.y-.618+.28*(uv.x-.73))/.132));
+    float rover=1.-.92*haze((uv-vec2(.735,.643))*vec2(1.5,1.),.109);
+    float blast=bank*dune*rover*.68+gust*smoothstep(.62,.78,uv.y)*.52;
+    vec3 litDust=mix(vec3(.54,.198,.074),vec3(1.26,.68,.27),glow);
+    base=mix(base,litDust,blast);
+    base+=vec3(1.,.54,.15)*.23*bank*beam*forward;
+  }
   base+=gold*beacon(uv,vec2(.89346,.13303),.1);
   return base;
 }
@@ -167,12 +165,25 @@ vec2 viewRay(vec4 rect,int id,float lens,float pitch,float bank,vec2 center) {
   ray.yz=turn(-pitch)*ray.yz;
   return center+ray.xy*1.36/(aspect*max(.5,ray.z));
 }
+vec3 starField(vec2 grid,float threshold) {
+  vec2 cell=floor(grid);
+  float seed=noiseAt(cell+.5);
+  vec2 center=.19+.62*vec2(noiseAt(cell+1.5),noiseAt(.5-cell));
+  vec2 delta=fract(grid)-center;
+  float d2=dot(delta,delta);
+  float width=clamp(length(fwidth(grid))*.47,.042,.14);
+  float star=exp2(-d2/(width*width))*.061/width;
+  float shine=.095*exp2(-d2*46.)+star;
+  return mix(vec3(.53,.76,1.),vec3(1.,.8,.61),center.x)
+         *smoothstep(threshold,.999,seed)*shine;
+}
 vec3 stars(vec2 v) {
-  float n=noiseAt(v*362.);
-  float speck=max(n-.857,.0);
+  // Separate lattices keep zoomed stars round, even as the camera banks.
   float band=mist(vec2(v.x*1.7,(v.y+.36*v.x)*4.6));
-  return vec3(.008,.016,.036)+vec3(.047,.073,.104)*sq(band)
-         +vec3(.57,.77,1.)*sq(speck)*48.;
+  float gas=mist(v*vec2(6.,9.)+vec2(.022*clock,0.));
+  vec3 sky=vec3(.006,.013,.03)+vec3(.083,.13,.195)*sq(band)*gas;
+  sky+=starField(v*73.,.88)+.32*starField(v*161.+.37,.92);
+  return sky;
 }
 vec3 mountains(sampler2D frame,vec2 uv,vec3 sky) {
   vec3 rock=textureLod(frame,uv,0.).rgb;
@@ -206,7 +217,11 @@ vec3 limb(vec2 coord,vec3 space,vec2 sun) {
     vec3 sea=vec3(.061,.17,.285)+coast*vec3(.39,.33,.29);
     vec3 white=vec3(.59,.72,.83)+light*scatter*.42;
     vec3 world=mix(sea,white,clamp(cover+relief*.57,.0,1.)*mapped);
-    world*=.97-.53*diffuse;
+    float sunrise=exp2(-sq((coord.x-.60+.39*(coord.y-.65))/.119));
+    world*=.96-.64*diffuse;
+    world*=mix(vec3(.45,.69,.99),vec3(1.,.78,.57),sunrise);
+    world+=light*sunrise*(.34+.47*cover)*exp2(-edge*5.);
+    world+=vec3(.57,.49,.37)*max(0.,relief)*sunrise*.34;
     result=mix(result,world,smoothstep(.0,.006,edge));
   }
   result+=vec3(.15,.42,.96)*exp2(-abs(edge)*44.)*.73;
@@ -215,8 +230,16 @@ vec3 limb(vec2 coord,vec3 space,vec2 sun) {
   return result;
 }
 vec3 solar(vec2 delta) {
-  return vec3(1.,.52,.23)*(.24*haze(delta,.145)+.18*haze(delta*vec2(.2,9.),.061))
-       +vec3(1.,.79,.53)*(.57*haze(delta,.046)+.86*haze(delta,.016));
+  float brightness=.91+.11*sin(clock*.49);
+  vec3 halo=vec3(1.,.51,.21)*(.45*haze(delta,.151)+.25*haze(delta*vec2(.18,9.),.077));
+  halo+=vec3(1.,.76,.47)*(.84*haze(delta,.06)+1.46*haze(delta,.024));
+  halo+=vec3(.85,.49,.31)*exp2(-abs(delta.y)*570.)*haze(delta,.38)*.23;
+  return halo*brightness;
+}
+vec3 orbital(vec2 uv) {
+  vec2 sun=vec2(.61443,.64262);
+  vec3 sky=stars((uv-vec2(.0,.69))*aspect+vec2(0.,-.27));
+  return limb(uv,sky,sun)+solar((uv-sun)*aspect);
 }
 vec3 launch(float p) {
   float rise=ease(p/.59);
@@ -236,8 +259,7 @@ vec3 launch(float p) {
   vec2 sun=earthCenter+turn(sunAngle)*((vec2(.61443,.64262)-earthCenter)*aspect)/aspect;
   vec3 high=limb(planet,sky,sun);
   vec2 glow=(planet-sun)*aspect;
-  float sunTravel=ease((p-.49)/.145);
-  high+=solar(glow)*(1.-sunTravel);
+  high+=solar(glow);
   float stripe=length((planet-earthCenter)*aspect)-earthRadius;
   float skyway=day*(1.-day)*4.;
   float wave=mist(planet*vec2(4.,12.)+vec2(.23*clock,-.08*clock));
@@ -250,21 +272,13 @@ vec3 launch(float p) {
   through=mix(through,max(occlusion,smoothstep(.445,.595,p)),disk);
   vec3 world=mix(low,high,through);
   world+=skyway*spread*vec3(.29,.46,.62);
-  // We enter the station's field from the open side of the ring.
-  if(p>.45) {
-    vec3 station=orbital(textureLod(incoming,planet,0.).rgb,planet,0.);
-    float gate=smoothstep(.418,.519,planet.x)*(1.-smoothstep(.924,1.,planet.y));
-    float land=smoothstep(.45,.63,p);
-    float overlay=mix(gate,1.,ease((p-.74)/.26))*land;
-    world=mix(world,station,overlay);
-  }
   return world;
 }
 vec3 reentry(float p) {
   // Bank beneath the truss and follow the tangent into the weather layer.
   float dive=ease(p/.64);
   vec2 approach=viewRay(rectA,1,exp2(2.65*dive),.10*dive,-.15*dive,vec2(.488,.728));
-  vec3 orbit=orbital(textureLod(outgoing,approach,0.).rgb,approach,0.);
+  vec3 orbit=orbital(approach);
   float descend=1.-ease((p-.428)/.572);
   vec2 canyon=viewRay(rectB,2,1.+.81*descend,-.138*descend,.037*descend,vec2(.68,.515));
   vec3 valley=desert(textureLod(incoming,canyon,0.).rgb,canyon);
@@ -300,10 +314,9 @@ void main() {
   vec3 result;
   if(shots.x==shots.y) {
     vec2 uv=viewRay(rectA,shots.x,1.,0.,0.,vec2(.5));
-    vec3 base=textureLod(outgoing,uv,0.).rgb;
     if(shots.x==0) result=mountains(outgoing,uv,stars(uv*aspect));
-    else if(shots.x==1) result=orbital(base,uv,0.);
-    else result=desert(base,uv);
+    else if(shots.x==1) result=orbital(uv);
+    else result=desert(textureLod(outgoing,uv,0.).rgb,uv);
   } else if(shots.x==0) result=launch(phase);
   else if(shots.x==1) result=reentry(phase);
   else result=crossing(phase);
@@ -314,43 +327,4 @@ void main() {
   // A soft shoulder on the highlights avoids hard white clipping.
   vec3 excess=max(vec3(0.),result-.83);
   color=vec4(min(result,vec3(.83))+.17*(1.-exp(-excess/.17)),1.);
-}`
-
-// Additive, depth-dependent ice crystals, stars and wind-driven dust.
-export const grainVertex = `#version 300 es
-precision highp float;
-uniform vec4 wind;
-uniform vec2 travel;
-out vec4 tint;
-float random(float seed) { return fract(43758.5453*sin(seed)); }
-void main() {
-  float i=float(gl_VertexID)+.1;
-  // Each field has an independent velocity. Only its opacity changes at a
-  // boundary, so grains don't accelerate with the number of completed loops.
-  int group=gl_VertexID%3;
-  float t=wind.x, orbit=group==1?1.:0., dust=group==2?1.:0.;
-  float weight=group==0?1.-wind.y-wind.z:group==1?wind.y:wind.z;
-  float depth=random(i*23.35);
-  vec2 pos=vec2(random(i*3.37),random(i*6.78));
-  vec2 flow=mix(vec2(.009,-.026),vec2(-.093,.009),dust)*(1.-orbit);
-  float u=travel.y;
-  float speed=sin(3.14159265*u);
-  vec2 motion=travel.x<.5?vec2(.1,-1.8):travel.x<1.5?vec2(.13,1.6):vec2(1.91,-.19);
-  pos=fract(pos+t*flow*(.13+depth*depth)+motion*depth*speed*speed
-      +.003*vec2(sin(i+t),cos(i+t*.46))*(1.-orbit));
-  float pulse=.52+.48*sin(t*(.65+depth)+i);
-  float alpha=(.11+.47*depth)*pulse;
-  alpha*=mix(.36+.64*(1.-pos.y),smoothstep(.3,.7,pos.y),orbit);
-  alpha*=mix(1.,smoothstep(.12,.55,1.-pos.y),dust);
-  tint=vec4(mix(vec3(.64,.82,1.),vec3(1.,.49,.16),dust),alpha*weight*(1.-.76*speed));
-  gl_PointSize=wind.w*(1.35+pow(depth,4.)*mix(3.1,1.5,orbit));
-  gl_Position=vec4(pos*2.-1.,0.,1.);
-}`
-
-export const grainFragment = `#version 300 es
-precision mediump float;
-in vec4 tint;
-out vec4 color;
-void main() {
-  color=vec4(tint.rgb,tint.a*(1.-smoothstep(.02,.5,length(gl_PointCoord-.5))));
 }`

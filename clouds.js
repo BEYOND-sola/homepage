@@ -5,6 +5,7 @@ precision highp float;
 precision highp sampler3D;
 uniform sampler3D field;
 uniform vec3 leg;
+uniform vec3 storm;
 in vec2 screen;
 out vec4 color;
 
@@ -17,6 +18,36 @@ float coarse(vec3 p) {
 float density(vec3 p) {
   return .72*coarse(p)+.16*value(p*4.47)+.08*value(p*9.22)+.04*value(p*19.5);
 }
+// Low, turbulent sheets illuminated from behind. Integrate different depths
+// so the nearest sand and powder overtake the distant veils.
+vec4 surfaceWind() {
+  float amount=storm.y+storm.z;
+  if(amount<=0. || screen.y<.22) return vec4(0.);
+  float sand=storm.z/amount;
+  float time=storm.x;
+  vec2 uv=vec2((screen.x-.5)*leg.z,screen.y-.62);
+  float gust=.5+.5*sin(time*.96+uv.x*3.);
+  float speed=mix(1.29,2.02,sand);
+  float drift=speed*(time+.28*sin(.96*time));
+  float light=exp2(-abs(uv.x-.22*leg.z)*1.74);
+  vec3 shade=mix(vec3(.26,.41,.58),vec3(.64,.22,.057),sand);
+  vec3 bright=mix(vec3(.95,.92,.82),vec3(1.19,.665,.219),sand);
+  vec4 air=vec4(0.);
+  for(int i=0;i<9;i++) {
+    float z=.56+float(i)*.27;
+    vec3 p=vec3(uv.x*z*2.6+drift,uv.y*z*8.4,z*1.39+.12*time);
+    p.y+=.71*sin(.59*p.x+.92*p.z)+.19*time;
+    float n=coarse(p);
+    float curl=value(p*4.27+vec3(.12*time,n*3.,.24*time));
+    float height=abs((uv.y-.19/z)*z*2.9+.46*(n-.5));
+    float density=smoothstep(.4,.87,n+.23*(curl-.5)-.24*height);
+    float extinction=(.031+.079*sand)*(.62+.88*gust)*density;
+    float shadow=coarse(p+vec3(.56,-.45,.14));
+    vec3 scatter=mix(shade,bright,clamp((n-shadow)*.83+light*.84,0.,1.));
+    air+=vec4(scatter,1.)*extinction*(1.-air.a);
+  }
+  return air*amount*smoothstep(.22,.49,screen.y);
+}
 void main() {
   bool rising=leg.x<.5, falling=leg.x==1.;
   float p=leg.y;
@@ -24,7 +55,8 @@ void main() {
   float progress=rising?smoothstep(.025,.613,p):
                  falling?smoothstep(.205,.91,p):smoothstep(.035,.97,p);
   float pass=sin(progress*3.14159265);
-  if(pass<.0001) {color=vec4(0.);return;}
+  vec4 wind=surfaceWind();
+  if(pass<.0001) {color=wind;return;}
 
   float pitch=falling ? -.52*(1.-smoothstep(.34,.89,p)) : (rising?.20:.045);
   float bank=pass*(falling?.14:(rising?-.07:-.055));
@@ -68,5 +100,5 @@ void main() {
     if(transmission<.012) break;
   }
   float fade=rising ? pass*.72 : (falling ? min(1.,pass*1.45) : .76*pass*pass);
-  color=vec4(scatter,1.-transmission)*fade;
+  color=wind+(1.-wind.a)*vec4(scatter,1.-transmission)*fade;
 }`

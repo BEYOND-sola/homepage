@@ -901,6 +901,18 @@ dialog[open] {
     object-position: 71% center;
   }
 }
+@media (min-width: 671px) and (max-aspect-ratio: 1/1) and (min-height: 880px) {
+  .hero .intro {
+    margin-top: max(0px, calc(14svh - var(--bar) - 1rem));
+  }
+}
+@media (max-width: 670px) and (min-height: 481px),
+  (max-width: 499px),
+  (max-aspect-ratio: 1/1) and (min-height: 880px) {
+  #cinema {
+    --stacked: 1;
+  }
+}
 @media (max-width: 670px) {
   :root {
     --edge: 6.3vw;

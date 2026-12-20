@@ -1,5 +1,5 @@
 import { initChapters } from './chapters.js'
-import { createCinema } from './cinema.js?v=flight'
+import { createCinema } from './cinema.js?v=weather'
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]
@@ -36,7 +36,7 @@ const en = {
   home: 'Home',
   projects: 'Projects',
   about: 'About',
-  audio: 'Ambient',
+  audio: 'Music',
   maps: 'Planet textures',
   dev: 'Developer',
   astro: 'Astronomy enthusiast',
@@ -57,7 +57,7 @@ const en = {
   code: 'Source code',
   nav: 'Main navigation',
   scenes: 'Background scenes',
-  sound: 'Play ambient sound',
+  sound: 'Play music',
   close: 'Close',
 }
 const textNodes = $$('[data-i]')
@@ -95,9 +95,9 @@ function reflectMotion() {
 
 function reflectSound() {
   const playing = sound.getAttribute('aria-pressed') === 'true'
-  const label = playing ? local(['关闭环境音', 'Mute ambient sound']) : local([zh.sound, en.sound])
-  sound.setAttribute('aria-label', label)
-  sound.title = label
+  const label = playing ? local(['暂停音乐', 'Pause music']) : local([zh.sound, en.sound])
+  sound.title = label + ' · 阿鲲《开启新征程》'
+  sound.setAttribute('aria-label', sound.title)
 }
 
 function setLanguage(useEnglish) {
@@ -138,46 +138,51 @@ function setMotion(value) {
 motion.addEventListener('click', () => setMotion(!playing))
 reduced.addEventListener('change', () => setMotion(!reduced.matches))
 
-// The ambient chord is synthesized locally and only starts after a click.
-let context, master
-function buildSound() {
-  context = new AudioContext()
-  master = context.createGain()
-  master.gain.value = 0
-  master.connect(context.destination)
-  const tones = [73.42, 110, 146.83, 147.14, 220, 329.63, 440]
-  tones.forEach((frequency, i) => {
-    const oscillator = context.createOscillator()
-    oscillator.frequency.value = frequency
-    const gain = context.createGain()
-    gain.gain.value = 0.075 / (1 + i * 0.42)
-    const pulse = context.createOscillator()
-    const depth = context.createGain()
-    pulse.frequency.value = 0.028 + i * 0.007
-    depth.gain.value = gain.gain.value * 0.83
-    pulse.connect(depth).connect(gain.gain)
-    oscillator.connect(gain).connect(master)
-    pulse.start()
-    oscillator.start()
-  })
-}
-sound.addEventListener('click', async () => {
-  try {
-    if (!context) buildSound()
-    const enable = sound.getAttribute('aria-pressed') !== 'true'
-    if (enable) await context.resume()
-    master.gain.setTargetAtTime(enable ? 0.68 : 0, context.currentTime, enable ? 0.7 : 0.12)
-    sound.setAttribute('aria-pressed', String(enable))
-    reflectSound()
-  } catch {
-    sound.hidden = true
+// Keep one continuous score across chapters and camera loops. Browsers
+// only fetch the track after the listener has requested playback.
+const score = $('#score')
+let musicOn = false
+let fadeFrame = 0
+score.volume = 0
+function fadeMusic(target, duration) {
+  cancelAnimationFrame(fadeFrame)
+  const start = performance.now()
+  const from = score.volume
+  function step(now) {
+    const p = Math.max(0, Math.min(1, (now - start) / duration))
+    score.volume = from + (target - from) * p * p * (3 - 2 * p)
+    if (p < 1) fadeFrame = requestAnimationFrame(step)
+    else if (!target) score.pause()
   }
+  fadeFrame = requestAnimationFrame(step)
+}
+async function playMusic() {
+  cancelAnimationFrame(fadeFrame)
+  try {
+    if (score.error) score.load()
+    await score.play()
+    if (musicOn && !document.hidden) fadeMusic(0.46, 1400)
+  } catch (error) {
+    if (error.name === 'AbortError' || document.hidden) return
+    musicOn = false
+    sound.setAttribute('aria-pressed', 'false')
+    reflectSound()
+    sound.title = local(['加载音乐失败，点击重试', 'Could not load music. Click to retry.'])
+  }
+}
+sound.addEventListener('click', () => {
+  musicOn = !musicOn
+  sound.setAttribute('aria-pressed', String(musicOn))
+  reflectSound()
+  if (musicOn) playMusic()
+  else fadeMusic(0, 450)
 })
-if (!window.AudioContext) sound.hidden = true
 document.addEventListener('visibilitychange', () => {
-  if (!context) return
-  if (document.hidden) context.suspend()
-  else if (sound.getAttribute('aria-pressed') === 'true') context.resume()
+  if (document.hidden) {
+    cancelAnimationFrame(fadeFrame)
+    score.pause()
+    score.volume = 0
+  } else if (musicOn) playMusic()
 })
 
 const modal = $('#project')
