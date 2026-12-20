@@ -97,21 +97,26 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   function draw(now) {
     pending = 0
     if (document.hidden) return
-    // Start the saved shot on its exact frame even if downloading a plate
-    // or compiling the shaders took several seconds on the first visit.
-    if (previous === null) {
-      const { a, b } = position(time)
-      if ([a, b].some((id) => !available(id) && !failed.has(id))) return
-    }
     if (playing && previous !== null && now - previous < 14) {
       refresh()
       return
     }
-    if (previous !== null && playing) time += (now - previous) / 1000
+    const next = time + (previous !== null && playing ? (now - previous) / 1000 : 0)
+    const { a, b, phase, scene, progress } = position(next)
+    // Reentry is entirely sky until the first break in the cloud deck.
+    // Allow the desert plate to keep downloading during those six seconds.
+    const skyOnly = renderer && a === 1 && b === 2 && phase < 0.428
+    const incoming = skyOnly || available(b)
+    if ((!available(a) && !failed.has(a)) || (!incoming && !failed.has(b))) {
+      // Resume from the last rendered frame on decode, even on a slow
+      // connection. Never persist unseen seconds or flash the orbit still.
+      previous = null
+      return
+    }
+    time = next
     previous = now
-    const { a, b, phase, scene, progress } = position(time)
     display(scene)
-    if (renderer && available(a) && available(b)) {
+    if (renderer && available(a) && incoming) {
       // Keep the camera paused in place while maps load on a still frame.
       const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
       renderer.draw(a, b, phase, time, mapped)
