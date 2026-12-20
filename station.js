@@ -1,4 +1,4 @@
-import { navigatorModel } from './navigator.js'
+import { navigatorModel } from './navigator.js?v=alloy'
 
 // All passes use the same pose, including the navigation lights. X goes
 // right, Y down the screen, Z points toward the camera.
@@ -8,7 +8,7 @@ layout(location=0) in vec3 position;
 uniform vec2 sector;
 uniform vec2 attitude;
 uniform vec4 framing;
-const vec3 sun=vec3(-.676,.673,-.300);
+uniform vec3 eye,sun;
 mat2 rot(float a) {
   float s=sin(a), c=cos(a);
   return mat2(c,s,-s,c);
@@ -20,13 +20,14 @@ vec3 orient(vec3 p) {
   return p;
 }
 vec4 project(vec3 p) {
-  float w=1.-p.z*.206;
-  return vec4(framing.xy*w+p.xy*framing.zw,-p.z*.44,w);
+  float w=eye.z-p.z;
+  return vec4(framing.xy*w+(p.xy-eye.xy)*framing.zw,w-.025,w);
 }
 vec3 lightView(vec3 p) {
   vec3 right=normalize(cross(sun,vec3(0.,0.,1.)));
   vec3 up=cross(right,sun);
-  return vec3(dot(right,p),dot(up,p),-dot(sun,p))/1.41;
+  p-=orient(vec3(0.,0.,-1.235));
+  return vec3(dot(right,p),dot(up,p),-dot(sun,p))/2.02;
 }
 `
 const shadowVertex = `#version 300 es
@@ -42,12 +43,13 @@ const hullVertex = `#version 300 es
 ${pose}
 layout(location=1) in vec3 normal;
 layout(location=2) in float material;
-out vec3 world, local, n, shadowCoord;
+out vec3 world, local, n, shadowCoord, axis;
 flat out int surface;
 void main() {
   world=orient(position);
   n=orient(normal);
   local=position;
+  axis=abs(normal);
   surface=int(material);
   shadowCoord=.5+.5*lightView(world);
   gl_Position=project(world);
@@ -57,73 +59,120 @@ const hullFragment = `#version 300 es
 precision highp float;
 precision highp sampler2DShadow;
 uniform sampler2DShadow shadows;
-uniform sampler2D atmosphere;
-uniform vec2 pixel;
-uniform bool inCloud;
-in vec3 world,local,n,shadowCoord;
+uniform vec3 eye, sun;
+in vec3 world,local,n,shadowCoord,axis;
+uniform vec4 flares;
 flat in int surface;
 out vec4 color;
 
-const vec3 finish[9]=vec3[9](
-  vec3(.064,.082,.101),vec3(.18,.21,.245),vec3(.52,.53,.55),vec3(.91,.885,.822),
-  vec3(.77,.081,.027),vec3(.73,.34,.10),vec3(.027,.061,.096),vec3(1.,.64,.3),vec3(.21,.72,1.)
+// Base reflectance and roughness in linear light. From left to right
+// graphite, gunmetal, titanium, white thermal coating, oxide, multilayer
+// insulation, photovoltaic glass, cabin windows, thruster.
+const vec4 finish[9]=vec4[9](
+ vec4(.047,.062,.086,.48),vec4(.231,.262,.31,.365),vec4(.55,.57,.623,.296),
+ vec4(.805,.788,.762,.462),vec4(.57,.061,.025,.387),vec4(.89,.46,.142,.342),
+ vec4(.009,.026,.068,.22),vec4(1.,.64,.3,.23),vec4(.21,.72,1.,.2)
 );
 float hash(vec2 p) {
   vec3 q=fract(p.xyx*vec3(.1031,.103,.0973));
   q+=dot(q,q.yzx+33.33);
   return fract((q.x+q.y)*q.z);
 }
-float occlusion(float cosine) {
+float visibility(float cosine) {
   vec3 s=shadowCoord;
-  s.z-=max(.00065,.0026*(1.-cosine));
-  vec2 stepUV=vec2(.72)/vec2(textureSize(shadows,0));
+  s.z-=max(.00032,.00165*(1.-cosine));
+  vec2 stepUV=vec2(.62)/vec2(textureSize(shadows,0));
   return .25*(texture(shadows,s+vec3(stepUV,0.))+texture(shadows,s-vec3(stepUV,0.))+
          texture(shadows,s+vec3(stepUV.x,-stepUV.y,0.))+texture(shadows,s-vec3(stepUV.x,-stepUV.y,0.)));
 }
+float ggx(float cosH,float a2){
+  float f=cosH*cosH*(a2-1.)+1.;
+  return a2/(3.141593*f*f);
+}
+float smith(float c,float k){
+  return c/(c*(1.-k)+k);
+}
+vec3 fresnel(float cosI,vec3 f0) {
+  return f0+(1.-f0)*pow(1.-cosI,5.);
+}
 void main() {
-  vec3 view=normalize(vec3(0.,0.,4.85)-world);
-  vec3 normal=normalize(n);
-  vec3 sun=vec3(-.676,.673,-.30);
-  float direct=max(dot(normal,sun),0.);
-  float exposed=occlusion(direct);
-  float edge=pow(1.-clamp(dot(normal,view),0.,1.),3.);
-  float glint=pow(max(dot(normal,normalize(view+sun)),0.),36.);
-  vec3 albedo=finish[surface];
+  vec3 V=normalize(eye-world);
+  vec3 N=normalize(n);
+  vec3 H=normalize(V+sun);
+  float nv=clamp(dot(N,V),.001,1.);
+  float nl=max(dot(N,sun),0.);
+  float nh=clamp(dot(N,H),0.,1.);
+  float vh=clamp(dot(V,H),0.,1.);
+  vec3 albedo=finish[surface].rgb;
+  float rough=finish[surface].w;
+  float metal=surface==5?.91:(surface<=2?.845:.19);
 
-  // Panel lines and small differences in the ceramic thermal blankets
-  // stay attached to each module as it rotates.
-  vec2 panels=vec2(local.y+local.x*.43,local.z+local.x*.66)*vec2(47.,58.);
+  // Panel seams, scuffing and brush direction are attached to the local
+  // metal. Filter fine scratches out once they are smaller than a pixel.
+  vec2 uv=axis.z>.707?local.xy:(axis.x>axis.y?local.yz:local.xz);
+  if(local.z<-.35 && axis.z<.707)uv=vec2(atan(local.y,local.x)*max(.012,length(local.xy)),local.z);
+  vec2 panels=uv*vec2(52.,39.);
+  vec2 footprint=fwidth(panels);
+  float detail=1.-smoothstep(.25,.88,max(footprint.x,footprint.y));
   vec2 border=abs(fract(panels)-.5);
-  float seam=smoothstep(.412,.497,max(border.x,border.y));
+  float seam=smoothstep(.476,.5,max(border.x,border.y));
+  float rivet=1.-smoothstep(.03,.072,length(border-vec2(.401,.416)));
   float wear=hash(floor(panels));
-  float detail=1.-smoothstep(.53,1.64,max(fwidth(panels.x),fwidth(panels.y)));
-  albedo*=.94+(.31*(wear-.51)-.28*seam)*detail;
-  float planet=max(0.,dot(normal,normalize(vec3(.27,.78,.59))));
-  float bounce=max(0.,dot(normal,normalize(vec3(-.21,-.56,.68))));
-  vec3 warm=vec3(1.,.56,.259);
-  vec3 sky=vec3(.44,.61,.84);
-  vec3 fill=vec3(.058,.083,.121)+sky*(.52*planet+.26*bounce);
-  vec3 linear=albedo*(fill+warm*(2.1*direct*exposed));
-  linear+=warm*(1.6*glint+.30*edge)*exposed*direct;
-  linear+=sky*(.066+.15*planet)*edge;
-  linear+=vec3(.31,.49,.89)*pow(planet,13.)*.22;
-  float glare=exp2(-3.9*dot(world.xy-vec2(-.49,.72),world.xy-vec2(-.49,.72)));
-  linear+=warm*(.19+.51*edge+albedo*.44)*glare;
-  linear+=vec3(.13,.27,.53)*smoothstep(1.04,1.31,local.z)*(.41+planet);
-  if(surface==7) linear=vec3(1.67,.87,.42);
-  if(surface==8) {
-    float r=length(local.xy);
-    float bore=r>.11 ? length(local.xy-vec2(.206,0.))/.064 : r/.094;
-    float core=exp2(-bore*bore*6.);
-    float rings=pow(.5+.5*cos(bore*22.),3.);
-    linear=vec3(.068,.35,.97)*(.45+.58*rings)+vec3(.96,1.19,1.47)*core;
+  float brush=hash(floor(uv*vec2(1487.,226.)))-.5;
+  float micro=1.-smoothstep(.26,1.2,footprint.x*28.);
+  albedo*=.93+detail*(.205*(wear-.46)-.55*seam-.52*rivet)+.24*micro*brush;
+  rough+=.098*detail*(wear-.42-.48*rivet)+.153*micro*brush;
+  if(surface==5)rough+=.13*detail*(hash(floor(uv*370.))-.49);
+  if(surface==6 && length(local.xy)>.34 && length(local.xy)<.7){
+    vec2 grid=vec2(atan(local.y,local.x)*30.55775,length(local.xy)*85.);
+    vec2 line=abs(fract(grid)-.5);
+    float trace=smoothstep(.455,.49,max(line.x,line.y))*(1.-smoothstep(.2,.88,length(fwidth(grid))));
+    albedo*=.58+.77*hash(floor(grid));
+    albedo+=vec3(.077,.112,.132)*trace;
+    metal=.52;
   }
-  vec3 rgb=min(linear,vec3(.76))+.24*(1.-exp(-max(vec3(0.),linear-.76)/.24));
-  if(inCloud) {
-    vec4 fog=texture(atmosphere,gl_FragCoord.xy*pixel);
-    rgb=rgb*(1.-fog.a)+fog.rgb;
+
+  float a=rough*rough;
+  float k=(rough+1.)*(rough+1.)*.125;
+  vec3 f0=mix(vec3(.043),albedo,metal);
+  vec3 F=fresnel(vh,f0);
+  vec3 spec=F*ggx(nh,a*a)*smith(nv,k)*smith(nl,k)/max(.002,4.*nv*nl);
+  vec3 diffuse=albedo*(1.-metal)*(1.-F)/3.141593;
+  float exposed=nl>0.?visibility(nl):0.;
+  vec3 direct=vec3(1.,.731,.492)*7.1*nl*exposed*(diffuse+spec);
+  // Soft sky irradiance, a blue planetary horizon in the reflection
+  // lobe and a warmer bounce from the illuminated pressure hull.
+  vec3 R=reflect(-V,N);
+  vec3 blue=vec3(.24,.52,1.);
+  vec3 warm=vec3(1.,.549,.292);
+  vec3 planet=normalize(vec3(.32,.89,.38));
+  float sky=max(0.,dot(N,planet));
+  float bounce=max(0.,dot(N,normalize(vec3(.61,-.51,.58))));
+  vec3 indirect=albedo*(vec3(.007,.013,.027)+blue*(.069*sky)+vec3(.214,.27,.38)*.238*bounce);
+  float horizon=dot(R,planet);
+  vec3 reflection=blue*(.014+.22*smoothstep(.52,.98,horizon));
+  reflection+=vec3(.69,.86,1.)*.47*exp2(-abs(horizon-.78)*22.);
+  reflection+=warm*(.048+.184*exposed)*pow(max(0.,dot(R,-planet)),5.);
+  float silhouette=pow(1.-nv,3.);
+  if(surface==6){
+    direct*=vec3(.17,.38,.83);
+    // A broad, curved reflection along the concentric photovoltaic panels.
+    vec2 radial=normalize(world.xy);
+    float band=pow(max(0.,dot(radial,normalize(-sun.xy))),6.);
+    reflection+=vec3(.37,.64,.99)*band*(.42+.58*exposed);
   }
-  color=vec4(rgb,1.);
+  vec3 linear=direct+indirect+reflection*fresnel(nv,f0)*(.89-.49*rough);
+  linear+=warm*(.011+.24*silhouette)*exposed*nl;
+  linear+=blue*silhouette*.021;
+  // Lens scatter on the lit side of thin trusses, in screen space.
+  vec2 delta=(gl_FragCoord.xy*flares.xy-flares.zw)*vec2(flares.y/flares.x,1.);
+  float corona=exp2(-dot(delta,delta)*162.);
+  linear+=warm*corona*(.025+.2*nl*exposed+.047*silhouette);
+  if(surface==7) linear=vec3(2.64,1.51,.674);
+  if(surface==8) linear=vec3(.29,.69,1.52);
+  // Filmic response, applied after adding reflected radiance.
+  vec3 c=linear*(2.51*linear+.03)/(linear*(2.43*linear+.59)+.14);
+  color=vec4(pow(clamp(c,0.,1.),vec3(.454545)),1.);
 }`
 
 const lampsVertex = `#version 300 es
@@ -134,11 +183,11 @@ out vec3 emission;
 void main() {
   vec3 p=orient(position);
   gl_Position=project(p);
-  gl_Position.z-=.006;
+  gl_Position.z-=.00002;
   float pulse=fract(seconds*.48+float(gl_InstanceID)*.17);
   float flash=pow(max(0.,1.-abs(pulse-.5)*5.),2.);
-  float size=kind>1.5?.58:kind>.5?.108:.174;
-  gl_PointSize=max(3.,scale*size/gl_Position.w);
+  float size=kind>1.5?.31:kind>.5?.044:.083;
+  gl_PointSize=clamp(scale*size/max(.01,gl_Position.w),2.,128.);
   emission=kind>1.5?vec3(.18,.41,.91)*(.86+.12*sin(seconds*2.4)):
     kind>.5?vec3(1.,.67,.32)*.83:vec3(1.,.108,.025)*(.48+2.1*flash);
 }`
@@ -180,17 +229,12 @@ function upload(gl, { count, spin, vertices, indices, lights }) {
   return { count, spin, mesh, markers, faces: indices.length, lamps: lights.length / 4 }
 }
 
-function ease(x) {
-  x = Math.max(0, Math.min(1, x))
-  return x * x * x * (x * (x * 6 - 15) + 10)
-}
-
 export function createStation(gl, program) {
   const depth = program(shadowVertex, shadowFragment)
   const hull = program(hullVertex, hullFragment)
   const lights = program(lampsVertex, lampsFragment)
   const geometry = navigatorModel().map((part) => upload(gl, part))
-  const resolution = 1024
+  const resolution = gl.canvas.clientWidth < 800 ? 1536 : 2048
   const shadows = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, shadows)
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, resolution, resolution)
@@ -204,44 +248,28 @@ export function createStation(gl, program) {
   gl.readBuffer(gl.NONE)
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
-  return function station(a, b, p, t, inCloud, stacked) {
-    if (a !== 1 && b !== 1) return
-    const approach = a === 0 ? 1 - ease((p - 0.375) / 0.625) : 0
-    const dive = a === 1 ? ease(p / 0.64) : 0
-    if (approach > 0.88 || dive > 0.72) return
-
+  return function station({ tilt, bank, spin, eye, focusX, focusY, focal, sun }, t) {
     const w = gl.drawingBufferWidth,
       h = gl.drawingBufferHeight
-    // Reframe below the heading on portrait screens. The camera lifts past
-    // the ring and then flies under it on the way down to the cloud deck.
-    const zoom = Math.pow(2, 2.65 * dive)
-    const size = stacked ? Math.min(0.193 * h, 0.358 * w) : Math.min(0.337 * h, 0.181 * w)
-    const radius = size * (1 - 0.37 * approach) * zoom
-    const x =
-      (stacked ? 0.439 : 0.727) +
-      0.008 * Math.cos(0.25 * t) +
-      (0.72 + (stacked ? 0.49 * approach : 0)) * approach +
-      0.74 * dive
-    const y =
-      (stacked ? 0.652 : 0.43) + 0.014 * Math.sin(0.29 * t) - 0.36 * approach - (1.61 + 1.73 * dive) * dive
-    const tilt = 0.942 + 0.073 * Math.sin(0.216 * t) + approach * 0.48 - dive * 0.68
-    const bank = 0.5 + 0.054 * Math.cos(0.232 * t) - approach * 0.46 + dive * 0.48
     function render(pass) {
       const u = pass.uniforms
       gl.useProgram(pass.result)
       gl.uniform2f(u.attitude, tilt, bank)
-      if (pass !== depth) gl.uniform4f(u.framing, x * 2 - 1, 1 - y * 2, (radius * 2) / w, (-radius * 2) / h)
+      if (pass !== lights) gl.uniform3f(u.sun, -0.759, -0.572, 0.311)
+      if (pass !== depth) {
+        gl.uniform3fv(u.eye, eye)
+        gl.uniform4f(u.framing, focusX * 2 - 1, 1 - focusY * 2, (2 * focal * h) / w, -2 * focal)
+      }
       if (pass === hull) {
         gl.uniform1i(u.shadows, 6)
-        gl.uniform1i(u.atmosphere, 5)
-        gl.uniform2f(u.pixel, 1 / w, 1 / h)
-        gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
-      } else if (pass === lights) {
+        gl.uniform4f(u.flares, 1 / w, 1 / h, sun[0], 1 - sun[1])
+      }
+      if (pass === lights) {
         gl.uniform1f(u.seconds, t)
-        gl.uniform1f(u.scale, radius)
+        gl.uniform1f(u.scale, focal * h)
       }
       for (const part of geometry) {
-        gl.uniform2f(u.sector, (2 * Math.PI) / part.count, 0.099 * t * part.spin + 0.12)
+        gl.uniform2f(u.sector, (2 * Math.PI) / part.count, spin * part.spin)
         if (pass === lights) {
           if (!part.lamps) continue
           gl.bindVertexArray(part.markers)

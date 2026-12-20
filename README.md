@@ -9,10 +9,10 @@
 ## 三幕背景
 
 - **冰原曙光**。地表和云层以不同速度自转。阵风卷起山脊上的积雪，远处的雪雾映着晨光，近处的冰晶从镜头前掠过。
-- **轨道之上**。空间站以《流浪地球》的领航员国际空间站为原型，用 WebGL 实时绘制。居住环绕中轴缓缓自转，桁架的阴影扫过舱壁，流星从环后划过。
+- **轨道之上**。镜头从地球上空后退，等地球缩成小球，再沿领航员空间站的中心柱上升，穿出圆环。镜头正对大圆停留 7 秒，居住环缓缓旋转，左侧扇区里能看到地球。
 - **赤色荒原**。风沙沿山谷和路面翻卷，沙粒经过车灯时被照亮。
 
-背景每 66 秒循环一次。镜头从冰原缓缓升起，沿行星弧面接近空间站，再从桁架下方穿过云层，降落到赤色荒原。风沙逐渐变成雪雾，镜头回到冰原。
+背景每 95 秒循环一次。从冰原出发，第 23 秒开始拉远地球，第 47 至 54 秒停在空间站正面。随后镜头越过外环，穿过云层降落到赤色荒原，最后随风沙转入雪雾。
 
 ![轨道之上](assets/navigator.jpg)
 
@@ -28,7 +28,17 @@
 
 从仓库根目录启动静态 HTTP 服务，例如运行 `python -m http.server 8080` 后访问 [本地预览](http://localhost:8080/)。浏览器直接加载 ES 模块，无需安装前端依赖或编译。
 
-GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`lighting.js` 绘制星球、光照和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`navigator.js` 构建空间站几何模型，`station.js` 渲染舱体、动态阴影和灯光。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
+GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`lighting.js` 绘制星球、光照和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`orbit.js` 控制第二幕的透视镜头和地球位置，`navigator.js` 构建空间站模型，`station.js` 用 WebGL 2 实时绘制金属反射、太阳投影和舱灯。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
+
+## 空间站模型
+
+造型参考《流浪地球》美术师的[空间站改版图](https://utopieselective.artstation.com/projects/Qz96yd)和 [MENG MMS-002 装配图](https://www.modellversium.de/kit/artikel.php?id=13174)。根据公开图像估算部件比例，并为穿环镜头和左侧地球调整内环开口。网页用微表面反射和动态阴影模拟光照。
+
+安装 Node.js 22.7 或更新版本后，可用 `node --test tools/orbit.test.mjs` 检查出场次序、构图和总览时地球是否被遮挡。用 Blender 5 和同一份几何数据可以生成可编辑的总览场景，内含分组网格、旋转控制、贴图和 Cycles 灯光。
+
+```sh
+blender -b --factory-startup --python tools/build-navigator.py -- ../Navigator.blend
+```
 
 ## 素材
 

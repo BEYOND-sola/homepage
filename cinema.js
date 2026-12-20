@@ -1,14 +1,16 @@
-import { filmVertex, filmFragment } from './lighting.js?v=weather'
+import { filmVertex, filmFragment } from './lighting.js?v=alloy'
 import { createWeather, weatherAt } from './weather.js'
-import { createStation } from './station.js'
+import { createStation } from './station.js?v=alloy'
+import { orbitCamera, orbitDuration } from './orbit.js?v=alloy'
 import { cloudFragment } from './clouds.js?v=weather'
 
 const bookmark = 'beyond-flight-v2'
 const route = [
   { still: 9, flight: 14 },
-  { still: 9, flight: 14 },
+  { still: orbitDuration, flight: 14 },
   { still: 10, flight: 10 },
 ]
+const orbitStart = route[0].still + route[0].flight
 const cycle = route.reduce((sum, leg) => sum + leg.still + leg.flight, 0)
 
 function position(time) {
@@ -30,8 +32,13 @@ function position(time) {
 
 function readTime() {
   try {
-    const saved = JSON.parse(localStorage.getItem(bookmark))?.time
-    if (Number.isFinite(saved) && saved >= 0 && saved < Number.MAX_SAFE_INTEGER) return saved
+    const { time: saved, version } = JSON.parse(localStorage.getItem(bookmark)) || {}
+    if (Number.isFinite(saved) && saved >= 0 && saved < Number.MAX_SAFE_INTEGER) {
+      if (version === 3) return saved
+      // Preserve the leg and its local playhead from the 66-second cut.
+      const lap = saved % 66
+      return Math.floor(saved / 66) * cycle + lap + (lap >= 32 ? orbitDuration - 9 : 0)
+    }
   } catch {
     /* Private browsing can deny access to storage. */
   }
@@ -62,7 +69,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
 
   function save() {
     try {
-      localStorage.setItem(bookmark, JSON.stringify({ time, playing }))
+      localStorage.setItem(bookmark, JSON.stringify({ time, playing, version: 3 }))
     } catch {
       /* Playback still works when storage is disabled. */
     }
@@ -72,8 +79,19 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   function display(scene) {
     if (shown === scene) return
     shown = scene
-    frames.forEach((frame, index) => frame.classList.toggle('current', index === scene))
     announce(scene)
+  }
+
+  // The orbit is entirely procedural. Its still is only a fallback and
+  // must never flash in front of the Earth while restoring a bookmark.
+  function available(id) {
+    return ready[id] || (id === 1 && renderer)
+  }
+  let fallback = 0
+  function showPlate(scene) {
+    if (fallback === scene) return
+    fallback = scene
+    frames.forEach((frame, index) => frame.classList.toggle('current', index === scene))
   }
 
   function draw(now) {
@@ -83,7 +101,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     // or compiling the shaders took several seconds on the first visit.
     if (previous === null) {
       const { a, b } = position(time)
-      if ([a, b].some((id) => !ready[id] && !failed.has(id))) return
+      if ([a, b].some((id) => !available(id) && !failed.has(id))) return
     }
     if (playing && previous !== null && now - previous < 14) {
       refresh()
@@ -93,12 +111,13 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     previous = now
     const { a, b, phase, scene, progress } = position(time)
     display(scene)
-    if (renderer && ready[a] && ready[b]) {
+    if (renderer && available(a) && available(b)) {
       // Keep the camera paused in place while maps load on a still frame.
       const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
       renderer.draw(a, b, phase, time, mapped)
       canvas.classList.add('ready')
     } else {
+      showPlate(scene)
       canvas.classList.remove('ready')
     }
     meter.style.setProperty('--progress', (0.1 + 0.9 * progress).toFixed(3))
@@ -136,6 +155,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault()
     renderer = null
+    showPlate(shown)
     canvas.classList.remove('ready')
   })
   canvas.addEventListener('webglcontextrestored', setup)
@@ -163,6 +183,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
       /* Retain the original terrain. */
     })
   setup()
+  showPlate(renderer && shown === 1 ? -1 : shown)
   new ResizeObserver(() => {
     renderer?.resize()
     refresh()
@@ -326,6 +347,12 @@ function createRenderer(canvas, frames) {
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
     gl.useProgram(film.result)
+    const orbit =
+      a === 1 && b === 1 ? orbitCamera((t % cycle) - orbitStart, canvas.width / canvas.height, stacked) : null
+    if (orbit) {
+      gl.uniform4fv(u.globe, orbit.globe)
+      gl.uniform2fv(u.sunEnd, orbit.sun)
+    }
     ;[a, b, 3, 4, 5].forEach((index, i) => {
       gl.activeTexture(gl.TEXTURE0 + i)
       gl.bindTexture(gl.TEXTURE_2D, maps[index])
@@ -341,7 +368,7 @@ function createRenderer(canvas, frames) {
     gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     weather(air, t)
-    station(a, b, p, t, inCloud, stacked)
+    if (orbit?.visible) station(orbit, t)
   }
   return { resize, upload, draw }
 }

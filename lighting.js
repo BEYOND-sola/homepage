@@ -15,7 +15,8 @@ uniform sampler2D atmosphere;
 uniform bool inCloud;
 uniform ivec2 shots;
 uniform float clock, phase, mapped;
-uniform vec4 rectA, rectB;
+uniform vec4 rectA, rectB, globe;
+uniform vec2 sunEnd;
 
 // All points refer to the 2:1 film plates, with the origin at the top left.
 const vec2 aspect = vec2(2.,1.);
@@ -241,6 +242,69 @@ vec3 orbital(vec2 uv) {
   vec3 sky=stars((uv-vec2(.0,.69))*aspect+vec2(0.,-.27));
   return limb(uv,sky,sun)+solar((uv-sun)*aspect);
 }
+// Keep the tangent at sunrise as the anchor of the dolly. Interpolate
+// apparent radius logarithmically from the close horizon to a full sphere.
+vec3 retreat(vec2 uv) {
+  float t=globe.w;
+  vec2 start=vec2(.61443,.64262);
+  vec2 resolution=vec2(2.*rectA.z/rectA.w,1.);
+  vec2 normalToSun=(earthCenter-start)*aspect/earthRadius;
+  vec2 origin=(uv-start)*aspect;
+  float unitScale=rectA.w/(1.019+.014*sin(clock*.135+1.65));
+  float r=exp(mix(log(earthRadius),log(globe.z*unitScale),t));
+  vec2 offset=mix(origin,(screen-globe.xy)*resolution*unitScale,t)-normalToSun*r*(1.-t);
+  vec2 d=offset/r;
+  vec2 lightPos=mix(origin,(screen-sunEnd)*resolution*unitScale,t);
+  // The photosphere comes out from behind the limb, never through the ground.
+  vec2 toSun=lightPos-offset;
+  lightPos=offset+normalize(toSun)*max(length(toSun),r);
+  vec2 field=(uv-vec2(0.,.69))*aspect+vec2(-.082*t,-.27+.18*t);
+  vec3 sky=stars(field);
+  float cloudBand=mist(turn(.48)*field*vec2(2.3,9.)+.012*clock);
+  float misty=exp2(-sq((field.y+.58*field.x-.30)/.28))*pow(cloudBand,3.);
+  sky+=t*(misty*vec3(.14,.23,.38)+.28*starField(field*37.,.93));
+  vec3 result=sky;
+  float depth=1.-length(d);
+  float aa=min(.08,fwidth(depth));
+  float daylight=smoothstep(.0,.6,t);
+  if(daylight<1.){
+    result=limb(earthCenter+d*earthRadius/aspect,sky,start);
+  }
+  if(daylight>0.){
+    vec3 n=surfaceNormal(d);
+    vec3 key=normalize(vec3(-.87,.48,.28));
+    float sunlit=dot(n,key);
+    float bright=smoothstep(-.13,.17,sunlit);
+    vec3 distant=sky;
+    if(depth> -aa){
+      vec2 atlas=longitudeLatitude(n,.67-clock*.00086-.024*t);
+      vec2 vapor=longitudeLatitude(surfaceNormal(d/1.009),.67-clock*.00086-.024*t-.00018*clock*t);
+      float lod=clamp(log2(.24*aa*2048.),.15,4.);
+      vec3 rock=textureLod(earth,atlas,lod).rgb;
+      float cover=textureLod(clouds,vapor,lod).r;
+      float shadow=textureLod(clouds,vapor+vec2(-.0028,-.0019),lod+.3).r;
+      float water=smoothstep(.01,.15,rock.b-rock.r);
+      vec3 sea=mix(rock*vec3(.79,.81,.88)+vec3(.028,.078,.145),vec3(.023,.16,.36),.76*water);
+      float gloss=pow(max(0.,dot(n,normalize(key+vec3(0.,0.,1.)))),105.);
+      sea+=vec3(1.,.85,.653)*gloss*water*.81;
+      vec3 ground=mix(sea*(1.-.56*shadow),vec3(.91,.938,1.),saturate(cover*1.31)*mapped);
+      ground*=.08+.94*pow(max(0.,sunlit),.56);
+      float rim=pow(1.-n.z,2.);
+      ground+=vec3(.066,.22,.52)*(.22+.85*rim)*(.17+.83*bright);
+      ground+=vec3(.63,.85,1.)*pow(rim,2.)*bright;
+      ground+=vec3(.011,.021,.035);
+      distant=mix(sky,ground,smoothstep(-aa*.61,aa*.61,depth));
+    }
+    float shell=exp2(-abs(depth)/(aa+.016));
+    distant+=(vec3(.42,.78,1.3)*shell+vec3(.09,.34,.84)*exp2(-abs(depth)*7.))*(.24+.76*bright);
+    result=mix(result,distant,daylight);
+  }
+  float scale=mix(1.,.43,t);
+  vec2 flare=lightPos/scale;
+  result+=solar(flare);
+  result+=gold*t*(.13*haze(flare,.39)+.24*exp2(-abs(flare.y)*148.)*haze(flare,.85));
+  return result;
+}
 vec3 launch(float p) {
   float rise=ease(p/.59);
   float roll=sin(3.14159265*rise);
@@ -315,7 +379,7 @@ void main() {
   if(shots.x==shots.y) {
     vec2 uv=viewRay(rectA,shots.x,1.,0.,0.,vec2(.5));
     if(shots.x==0) result=mountains(outgoing,uv,stars(uv*aspect));
-    else if(shots.x==1) result=orbital(uv);
+    else if(shots.x==1) result=retreat(uv);
     else result=desert(textureLod(outgoing,uv,0.).rgb,uv);
   } else if(shots.x==0) result=launch(phase);
   else if(shots.x==1) result=reentry(phase);

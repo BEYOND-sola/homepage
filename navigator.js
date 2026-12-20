@@ -14,16 +14,37 @@ function sector(count, spin, build) {
   const vertices = [],
     indices = [],
     lights = []
-  function quad(a, b, c, d, normal, material) {
+  function quad(a, b, c, d, normal, material, endNormal = normal) {
     const first = vertices.length / 7
-    for (const v of [a, b, c, d]) vertices.push(...v, ...normal, material)
+    vertices.push(
+      ...a,
+      ...normal,
+      material,
+      ...b,
+      ...endNormal,
+      material,
+      ...c,
+      ...endNormal,
+      material,
+      ...d,
+      ...normal,
+      material,
+    )
     indices.push(first, first + 1, first + 2, first, first + 2, first + 3)
   }
   function block(center, axes, dimensions, material) {
     const h = axes.map((axis, i) => mul(axis, dimensions[i] / 2))
+    // Only bevel the close-pass machinery. A real chamfer catches a
+    // moving highlight along both the outline and the shadow terminator.
+    const bevel =
+      center[2] < -0.278 && Math.max(...dimensions) > 0.057 && Math.min(...dimensions) > 0.007
+        ? Math.min(0.0027, Math.min(...dimensions) * 0.186)
+        : 0
+    const core = bevel ? h.map((v, i) => sub(v, mul(axes[i], bevel))) : h
     for (let i = 0; i < 3; i++) {
-      const u = h[(i + 1) % 3],
-        v = h[(i + 2) % 3]
+      const j = (i + 1) % 3,
+        u = core[j],
+        v = core[(i + 2) % 3]
       for (const side of [-1, 1]) {
         const p = add(center, mul(h[i], side))
         quad(
@@ -34,8 +55,27 @@ function sector(count, spin, build) {
           mul(axes[i], side),
           material,
         )
+        if (bevel)
+          for (const t of [-1, 1]) {
+            const a = add(p, mul(u, t))
+            const b = add(add(center, mul(core[i], side)), mul(h[j], t))
+            const n = unit(add(mul(axes[i], side), mul(axes[j], t)))
+            quad(sub(a, v), add(a, v), add(b, v), sub(b, v), n, material)
+          }
       }
     }
+    if (bevel)
+      for (const x of [-1, 1])
+        for (const y of [-1, 1])
+          for (const z of [-1, 1]) {
+            const signs = [x, y, z],
+              k = vertices.length / 7
+            const corner = core.reduce((p, v, i) => add(p, mul(v, signs[i])), center)
+            const normal = unit(axes.reduce((n, a, i) => add(n, mul(a, signs[i])), [0, 0, 0]))
+            for (const [i, a] of axes.entries())
+              vertices.push(...add(corner, mul(a, signs[i] * bevel)), ...normal, material)
+            indices.push(k, k + 1, k + 2)
+          }
   }
   function box(angle, radius, z, radial, tangential, depth, material) {
     block(
@@ -101,12 +141,13 @@ function sector(count, spin, build) {
     for (let i = 0; i < sides; i++) {
       const a = (tau * i) / sides,
         b = (tau * (i + 1)) / sides
-      const normal = unit(polar((a + b) / 2, 1, (r0 - r1) / (z1 - z0)))
+      const slope = (r0 - r1) / (z1 - z0)
+      const normal = unit(polar(a, 1, slope))
       const p = point(a, r0, z0),
         q = point(b, r0, z0),
         u = point(b, r1, z1),
         v = point(a, r1, z1)
-      quad(p, q, u, v, normal, material)
+      quad(p, q, u, v, normal, material, unit(polar(b, 1, slope)))
       for (const [f, g, z, n] of [
         [p, q, z0, mul(Z, -1)],
         [u, v, z1, Z],
@@ -129,141 +170,297 @@ function sector(count, spin, build) {
   }
 }
 
-function habitat({ arc, box, beam, lamp }) {
-  const half = tau / 24
-  const band = (r, R, z, depth, mat) => arc(r, R, z, depth, -half, half, mat, 10)
-  band(0.89, 0.984, 0, 0.154, iron)
-  band(0.977, 1.001, 0, 0.073, carbon)
-  band(0.805, 0.819, 0, 0.052, titanium)
+// The working deck is a shallow dish. The solar cells, guard rails and
+// habitation pods hang from the two faces of an open lattice.
+function rim({ arc, box, beam, tube, lamp }) {
+  const half = tau / 128
+  const rail = (r, z, w, d, mat) => arc(r - w / 2, r + w / 2, z, d, -half, half, mat, 2)
+  rail(1, 0.012, 0.015, 0.02, ceramic)
+  rail(0.993, -0.026, 0.009, 0.009, titanium)
+  rail(0.906, 0.014, 0.008, 0.015, iron)
+  rail(0.828, 0.017, 0.026, 0.058, iron)
+  rail(0.859, 0.041, 0.011, 0.014, titanium)
+  rail(0.81, -0.017, 0.011, 0.011, titanium)
+  rail(0.708, -0.056, 0.014, 0.016, iron)
   for (const side of [-1, 1]) {
-    band(0.821, 0.831, side * 0.039, 0.018, iron)
-    band(0.864, 0.878, side * 0.056, 0.019, titanium)
-    band(0.93, 0.948, side * 0.098, 0.012, carbon)
-    band(0.97, 0.986, side * 0.09, 0.023, titanium)
-    band(0.994, 1.008, side * 0.023, 0.008, cabin)
-    for (let j = 0; j < 10; j++) {
-      const a = -half + (j * half) / 5,
-        b = a + half / 5
-      beam(polar(a, 0.817, side * 0.039), polar(b, 0.898, side * 0.057), 0.008, titanium)
-      beam(polar(b, 0.817, side * 0.039), polar(a, 0.898, side * 0.057), 0.006, iron)
-    }
-    for (let j = 0; j < 4; j++) {
-      const a = -half + (j * half) / 2,
-        b = a + half / 2
-      const surface = j === 2 ? titanium : ceramic
-      arc(0.902, 0.999, side * 0.082, 0.027, a + 0.004, b - 0.004, surface, 3)
-      arc(0.972, 1.018, side * 0.058, 0.052, a + 0.004, b - 0.004, surface, 3)
-      arc(0.9, 0.913, side * 0.098, 0.012, a + 0.008, b - 0.008, iron, 3)
-      arc(0.941, 0.967, side * 0.097, 0.014, a + 0.007, b - 0.007, glass, 3)
-      for (let k = 1; k < 6; k++) {
-        const pos = a + ((b - a) * k) / 6
-        if ((j + k) % 4 !== 0) box(pos, 0.953, side * 0.105, 0.008, 0.014, 0.006, cabin)
-        box(pos, 1.006, 0, 0.016, 0.005, 0.064, iron)
-      }
-    }
+    const a = side * half
+    beam(polar(a, 0.995, 0.013), polar(-a, 0.9, 0.012), 0.004, titanium)
+    beam(polar(a, 0.992, -0.026), polar(-a, 1, 0.012), 0.0035, iron)
+    beam(polar(a, 0.903, 0.013), polar(0, 0.84, 0.042), 0.0055, titanium)
+    beam(polar(a, 0.708, -0.056), polar(0, 0.82, 0.018), 0.005, iron)
   }
-  // Break up the silhouette with docking locks, service rails and
-  // stabilisers straddling the pressure hull.
-  for (const a of [-half, 0]) {
-    box(a, 0.926, 0, 0.174, 0.036, 0.221, iron)
-    box(a, 0.984, 0, 0.089, 0.062, 0.191, titanium)
-    box(a, 0.904, 0.107, 0.074, 0.067, 0.028, ceramic)
-    box(a, 0.918, 0.124, 0.022, 0.069, 0.008, paint)
-    box(a, 1.038, 0, 0.028, 0.014, 0.138, carbon)
+  beam(polar(half, 0.83, 0.019), polar(half, 1, 0.013), 0.006, titanium)
+  beam(polar(half, 0.91, 0.01), polar(half, 0.995, -0.026), 0.004, iron)
+  beam(polar(0, 0.697, -0.061), polar(0, 0.83, 0.01), 0.007, titanium)
+  // Insulated pressure vessel, service panels, recessed warm strip windows.
+  box(0, 0.834, 0.015, 0.072, 0.076, 0.078, titanium)
+  box(0, 0.84, 0.047, 0.048, 0.059, 0.024, ceramic)
+  box(0, 0.838, 0.061, 0.039, 0.042, 0.006, iron)
+  box(0, 0.834, 0.065, 0.022, 0.035, 0.006, ceramic)
+  box(0, 0.832, -0.029, 0.051, 0.06, 0.019, ceramic)
+  box(0, 0.799, 0.016, 0.01, 0.071, 0.052, carbon)
+  box(0, 0.806, 0.055, 0.013, 0.066, 0.013, glass)
+  for (const a of [-0.026, -0.013, 0, 0.013, 0.026]) {
+    box(a, 0.804, 0.061, 0.005, 0.007, 0.003, cabin)
+    box(a, 0.793, 0.016, 0.003, 0.006, 0.015, cabin)
   }
-  arc(0.924, 1.022, 0.065, 0.071, 0.049, 0.077, paint, 2)
-  arc(0.924, 1.022, -0.065, 0.071, 0.049, 0.077, paint, 2)
-  box(0.157, 1.027, -0.032, 0.03, 0.097, 0.132, titanium)
-  box(0.168, 1.044, -0.036, 0.013, 0.046, 0.12, carbon)
-  beam(polar(0.166, 1.04), polar(0.166, 1.107), 0.006, titanium)
-  lamp(0.166, 1.114, 0, 0)
-  lamp(-0.172, 0.956, 0.112, 1)
+  tube([0.879, 0, 0], -0.011, 0.034, 0.013, 0.013, foil, 8)
+  tube([0.879, 0, 0], 0.033, 0.041, 0.012, 0.009, ceramic, 8)
+  lamp(0, 0.806, 0.066, 1)
 }
 
-function spokes({ arc, box, beam, tube, lamp }) {
+function ports({ box, beam, tube, lamp }) {
+  box(0, 0.842, 0.016, 0.132, 0.071, 0.119, iron)
+  box(0, 0.857, 0.023, 0.104, 0.054, 0.134, ceramic)
+  box(0, 0.89, 0.026, 0.021, 0.058, 0.135, paint)
+  box(0, 0.819, 0.069, 0.069, 0.09, 0.048, titanium)
+  const dock = [0.818, 0, 0]
+  tube(dock, 0.092, 0.106, 0.035, 0.029, ceramic, 12)
+  tube(dock, 0.105, 0.114, 0.023, 0.023, carbon, 12)
+  tube(dock, 0.113, 0.116, 0.017, 0.017, titanium, 12)
+  for (const a of [-0.04, 0.04]) {
+    box(a, 0.854, 0.058, 0.067, 0.01, 0.056, foil)
+    beam(polar(a, 0.86, 0.078), polar(a, 0.969, 0.043), 0.004, titanium)
+  }
+  beam([0.98, 0, 0], [1.039, 0, 0], 0.004, titanium)
+  lamp(0, 1.042, 0, 0)
+}
+
+function collectors({ arc, box, beam }) {
+  const half = tau / 96
+  // Recessed collectors step down towards the axis. Fine cells are shaded
+  // per fragment. The open radial expansion joints are actual geometry.
+  for (const [r, R, z] of [
+    [0.477, 0.545, -0.172],
+    [0.551, 0.618, -0.136],
+    [0.624, 0.696, -0.102],
+  ]) {
+    arc(r, R, z, 0.011, -half + 0.0009, half - 0.0009, glass, 2)
+    arc(r, r + 0.003, z, 0.014, -half, half, titanium, 2)
+    for (const side of [-1, 1]) {
+      const level = z + 0.007 * side
+      beam(polar(half, r, level), polar(half, R, level), 0.003, iron)
+      box(0, (R + r) / 2, level, R - r, 0.0015, 0.001, iron)
+    }
+  }
+  arc(0.454, 0.466, -0.172, 0.016, -half, half, titanium, 2)
+  arc(0.393, 0.403, -0.207, 0.013, -half, half, titanium, 2)
+  beam(polar(0, 0.703, -0.059), polar(0, 0.399, -0.211), 0.004, titanium)
+  beam(polar(-half, 0.397, -0.204), polar(half, 0.46, -0.17), 0.004, iron)
+  beam(polar(0, 0.464, -0.168), polar(0, 0.693, -0.085), 0.003, iron)
+}
+
+function stays({ box, beam, lamp }) {
   for (const side of [-1, 1]) {
-    const anchor = side * 0.054
-    beam([0.132, anchor, 0.078], [0.823, anchor, 0.037], 0.018, titanium, 0.032)
-    beam([0.132, anchor, -0.093], [0.823, anchor, -0.036], 0.015, iron, 0.034)
-    beam([0.423, anchor, 0], polar(side * 0.203, 0.834), 0.014, titanium, 0.022)
-    for (let i = 0; i < 8; i++) {
-      const r = 0.17 + i * 0.08
-      beam([r, anchor, 0.071 - i * 0.005], [r + 0.08, anchor, -0.08 + i * 0.005], 0.007, titanium)
-      beam([r, anchor, 0], [r + 0.08, -anchor, 0], 0.006, iron)
+    const y = side * 0.012
+    beam([0.031, y, -0.655], [0.837, y, -0.015], 0.009, titanium)
+    beam([0.035, y, -0.431], [0.4, y, -0.205], 0.006, iron)
+    beam([0.047, y, -0.614], [0.69, y, -0.07], 0.003, ceramic)
+    for (let j = 0; j < 14; j++) {
+      const r = 0.05 + j * 0.052,
+        z = -0.64 + 0.797 * (r - 0.05)
+      beam([r, y, z], [r + 0.052, -y, z + 0.0414], 0.003, iron)
     }
-    beam([0.19, side * 0.015, 0.263], [0.64, anchor, 0.039], 0.006, titanium)
-    beam([0.141, side * 0.01, -0.312], [0.76, anchor, -0.034], 0.005, iron)
-    box(side * 0.046, 0.787, 0.012, 0.16, 0.044, 0.154, ceramic)
-    box(side * 0.046, 0.787, 0.095, 0.096, 0.039, 0.014, glass)
   }
-  box(0, 0.462, 0, 0.6, 0.046, 0.061, iron)
-  for (const r of [0.26, 0.41, 0.58, 0.72]) box(0, r, 0, 0.028, 0.147, 0.118, titanium)
-  box(0, 0.327, 0.06, 0.159, 0.092, 0.069, ceramic)
-  box(0, 0.345, 0.095, 0.025, 0.095, 0.009, paint)
-  arc(0.32, 0.331, 0, 0.029, -tau / 12, tau / 12, iron, 12)
-  tube([0.742, 0, 0], -0.096, 0.099, 0.06, 0.051, titanium, 10)
-  tube([0.742, 0, 0], 0.1, 0.115, 0.037, 0.032, glass, 10)
-  lamp(0, 0.742, 0.119, 1)
+  beam([0.05, 0, -0.642], [0.818, 0, -0.034], 0.012, ceramic, 0.024)
+  for (const r of [0.093, 0.23, 0.409, 0.62, 0.739]) {
+    box(0, r, -0.642 + 0.79 * (r - 0.05), 0.026, 0.038, 0.037, titanium)
+  }
+  box(0, 0.8, -0.042, 0.09, 0.058, 0.045, ceramic)
+  lamp(0, 0.792, -0.068, 1)
 }
 
-function spine({ tube, lamp }) {
-  // Bearings isolate the rotating centrifuge from the docking axis.
-  const modules = [
-    [-0.61, -0.43, 0.039, 0.078, iron],
-    [-0.44, -0.36, 0.109, 0.145, titanium],
-    [-0.36, -0.26, 0.118, 0.118, ceramic],
-    [-0.26, -0.19, 0.126, 0.179, iron],
-    [-0.19, -0.146, 0.186, 0.186, titanium],
-    [-0.146, 0.146, 0.166, 0.166, carbon],
-    [0.146, 0.178, 0.194, 0.194, titanium],
-    [0.178, 0.228, 0.181, 0.141, ceramic],
-    [0.228, 0.414, 0.115, 0.115, iron],
-    [0.414, 0.489, 0.148, 0.176, titanium],
-    [0.489, 0.804, 0.171, 0.171, carbon],
-    [0.804, 1.012, 0.136, 0.136, iron],
-    [1.012, 1.149, 0.197, 0.205, carbon],
-    [1.149, 1.171, 0.195, 0.172, titanium],
-    [1.171, 1.273, 0.052, 0.112, iron],
-    [1.274, 1.281, 0.094, 0.094, plasma],
-  ]
-  for (const args of modules) tube([0, 0, 0], ...args, 32)
-  lamp(0, 0, 1.292, 2)
-  for (const z of [-0.51, -0.297, -0.063, 0.038, 0.102, 0.255, 0.314, 0.376, 0.864, 0.943]) {
-    const r = z < -0.45 ? 0.077 : z < -0.18 ? 0.135 : z < 0.14 ? 0.181 : z < 0.5 ? 0.126 : 0.15
-    tube([0, 0, 0], z, z + 0.019, r, r, titanium, 24)
+function mast({ tube, lamp }) {
+  const shaft = (from, to, r, R, mat) => tube([0, 0, 0], from, to, r, R, mat, 28)
+  // The load bearing spar runs the full length, from the engine bell
+  // past three tank platforms to the docking spire in the aperture.
+  shaft(-3.14, -2.92, 0.103, 0.086, iron)
+  shaft(-3.14, -3.127, 0.109, 0.109, titanium)
+  shaft(-3.15, -3.14, 0.084, 0.084, plasma)
+  shaft(-2.93, -2.842, 0.121, 0.113, ceramic)
+  shaft(-2.842, -2.753, 0.11, 0.159, titanium)
+  shaft(-2.753, -2.534, 0.155, 0.054, iron)
+  shaft(-2.54, -2.467, 0.048, 0.031, foil)
+  shaft(-2.47, -0.848, 0.046, 0.046, iron)
+  shaft(-0.848, -0.614, 0.031, 0.031, ceramic)
+  shaft(-0.648, -0.563, 0.074, 0.068, iron)
+  shaft(-0.583, -0.392, 0.045, 0.045, titanium)
+  shaft(-0.396, -0.327, 0.069, 0.062, ceramic)
+  shaft(-0.327, -0.082, 0.036, 0.036, titanium)
+  shaft(-0.082, 0.109, 0.023, 0.023, ceramic)
+  shaft(0.106, 0.155, 0.027, 0.016, iron)
+  shaft(0.155, 0.275, 0.005, 0.005, titanium)
+  for (const z of [
+    -3.071, -3.022, -2.976, -2.91, -2.846, -2.84, -2.82, -2.694, -2.49, -2.47, -1.146, -1.07, -0.948, -0.79,
+    -0.706, -0.622, -0.6, -0.53, -0.4, -0.323, -0.219, -0.108, -0.044, 0.02, 0.098,
+  ]) {
+    const r =
+      z < -2.92
+        ? 0.109
+        : z < -2.78
+          ? 0.124
+          : z < -2.6
+            ? 0.143
+            : z < -0.8
+              ? 0.056
+              : z < -0.66
+                ? 0.042
+                : z < -0.55
+                  ? 0.078
+                  : z < -0.324
+                    ? 0.066
+                    : z < -0.08
+                      ? 0.043
+                      : 0.029
+    shaft(z, z + 0.009, r, r, titanium)
   }
+  lamp(0, 0, 0.28, 0)
+  lamp(0, 0, -3.158, 2)
 }
 
-function engines({ tube, beam, box, lamp }) {
-  const tank = [0.182, 0, 0],
-    thruster = [0.206, 0, 0]
-  tube(tank, 0.412, 0.495, 0.045, 0.09, titanium, 8)
-  tube(tank, 0.496, 0.79, 0.096, 0.096, ceramic, 8)
-  tube(tank, 0.562, 0.597, 0.098, 0.098, paint, 8)
-  tube(tank, 0.756, 0.788, 0.099, 0.099, titanium, 8)
-  tube(tank, 0.79, 0.844, 0.093, 0.061, iron, 8)
-  box(0, 0.28, 0.677, 0.022, 0.074, 0.127, iron)
-  for (const y of [-0.065, 0.065]) {
-    beam([0.235, y, 0.793], [0.23, y, 1.106], 0.018, titanium)
-    beam([0.132, y, 0.821], [0.23, y, 1.046], 0.012, iron)
+function docking({ box, beam, tube, lamp }) {
+  // Eight observation and escape modules around the service collar.
+  box(0, 0.085, -0.868, 0.115, 0.107, 0.116, iron)
+  box(0, 0.131, -0.871, 0.025, 0.095, 0.102, ceramic)
+  box(0, 0.145, -0.88, 0.006, 0.084, 0.038, glass)
+  box(0, 0.141, -0.832, 0.012, 0.075, 0.012, paint)
+  box(0, 0.097, -0.806, 0.081, 0.069, 0.027, titanium)
+  box(0, 0.095, -0.79, 0.059, 0.054, 0.008, iron)
+  tube([0.092, 0, 0], -0.79, -0.783, 0.022, 0.022, titanium, 16)
+  tube([0.092, 0, 0], -0.783, -0.781, 0.016, 0.016, carbon, 16)
+  for (const a of [-0.225, 0.225]) {
+    box(a, 0.1, -0.795, 0.061, 0.005, 0.025, ceramic)
+    box(a, 0.13, -0.817, 0.015, 0.006, 0.028, foil)
   }
-  // Pairs of radial radiator fins and the engine cluster.
-  box(0, 0.292, 1.008, 0.21, 0.026, 0.152, iron)
-  box(0, 0.389, 1.011, 0.027, 0.036, 0.168, ceramic)
-  for (let i = 0; i < 6; i++) box(0, 0.277 + i * 0.018, 1.015, 0.006, 0.042, 0.147, titanium)
-  tube(thruster, 1.024, 1.124, 0.1, 0.085, titanium, 12)
-  tube(thruster, 1.124, 1.174, 0.063, 0.052, carbon, 12)
-  tube(thruster, 1.174, 1.268, 0.052, 0.096, iron, 16)
-  tube(thruster, 1.258, 1.281, 0.098, 0.098, titanium, 16)
-  tube(thruster, 1.281, 1.285, 0.083, 0.083, carbon, 16)
-  tube(thruster, 1.286, 1.29, 0.064, 0.064, plasma, 16)
-  lamp(0, 0.206, 1.312, 2)
-  lamp(0, 0.41, 1.08, 0)
-  box(0, 0.153, -0.338, 0.041, 0.052, 0.197, ceramic)
-  beam([0.153, 0, -0.42], [0.153, 0, -0.697], 0.008, titanium)
-  lamp(0, 0.153, -0.699, 0)
+  box(0, 0.11, -0.932, 0.055, 0.05, 0.021, foil)
+  tube([0.109, 0, 0], -0.958, -0.942, 0.021, 0.024, iron, 12)
+  for (let k = -2; k <= 2; k++) box(k * 0.098, 0.149, -0.879, 0.005, 0.008, 0.016, cabin)
+  for (const a of [-0.29, 0.29]) {
+    beam(polar(a, 0.046, -0.725), polar(a, 0.122, -0.836), 0.006, titanium)
+    beam(polar(a, 0.046, -1.003), polar(a, 0.106, -0.907), 0.006, iron)
+    box(a, 0.137, -0.868, 0.02, 0.007, 0.096, titanium)
+  }
+  lamp(0, 0.158, -0.882, 1)
+  beam([0.031, 0, -0.336], [0.031, 0, -0.099], 0.008, iron)
+  box(0, 0.035, -0.258, 0.019, 0.022, 0.067, ceramic)
+  box(0, 0.051, -0.414, 0.029, 0.021, 0.089, iron)
+  box(0, 0.06, -0.392, 0.019, 0.019, 0.026, cabin)
+  beam([0.034, 0, -0.106], [0.034, 0, 0.124], 0.002, iron)
+}
+
+// Three hexagonal cradles of cryogenic cylinders with separate necks,
+// pressure bands, fuel lines and triangular braces. A fourth pack feeds
+// the aft manifold without an exoskeleton.
+function propellant({ box, beam, tube, lamp }) {
+  for (const [base, r] of [
+    [-2.455, 0.086],
+    [-2.138, 0.117],
+    [-1.818, 0.117],
+    [-1.498, 0.117],
+  ]) {
+    const tank = [r, 0, 0],
+      wide = 0.052
+    const section = (a, b, x, y, m) => tube(tank, base + a, base + b, x, y, m, 24)
+    section(0.003, 0.024, 0.012, 0.038, iron)
+    section(0.007, 0.014, 0.024, 0.024, titanium)
+    section(0.024, 0.057, 0.038, wide, titanium)
+    section(0.056, 0.202, wide, wide, ceramic)
+    section(0.201, 0.224, wide, 0.049, ceramic)
+    section(0.224, 0.24, 0.049, 0.038, titanium)
+    section(0.24, 0.243, 0.038, 0.032, titanium)
+    section(0.242, 0.253, 0.032, 0.012, foil)
+    section(0.253, 0.27, 0.012, 0.012, iron)
+    for (const offset of [0.06, 0.089, 0.181, 0.207])
+      section(offset, offset + 0.008, 0.054, 0.054, offset === 0.089 ? paint : titanium)
+    box(0, r + 0.052, base + 0.143, 0.006, 0.019, 0.053, iron)
+    box(0, r + 0.056, base + 0.142, 0.003, 0.012, 0.033, titanium)
+    for (const y of [-0.039, 0.039])
+      beam([r + 0.024, y, base + 0.017], [r + 0.024, y, base + 0.232], 0.005, iron)
+    for (const side of [-1, 1]) {
+      const y = side * 0.036
+      beam([r + 0.04, y, base + 0.052], [r + 0.04, y, base + 0.214], 0.003, foil)
+      beam([r + 0.04, y, base + 0.214], [r + 0.02, y * 0.65, base + 0.244], 0.003, titanium)
+      beam([r + 0.02, y * 0.65, base + 0.244], [r + 0.01, y * 0.43, base + 0.255], 0.003, iron)
+    }
+    section(0.243, 0.249, 0.022, 0.022, iron)
+    section(0.25, 0.254, 0.018, 0.018, ceramic)
+    if (base < -2.2) continue
+    for (const side of [-1, 1]) {
+      const edge = (side * tau) / 12
+      beam(polar(0, 0.045, base + 0.02), polar(edge, 0.226, base + 0.121), 0.006, titanium)
+      beam(polar(edge, 0.225, base + 0.124), polar(0, 0.06, base + 0.254), 0.005, iron)
+      box(side * 0.33, 0.188, base + 0.132, 0.022, 0.064, 0.061, titanium)
+      box(side * 0.33, 0.201, base + 0.132, 0.01, 0.055, 0.042, foil)
+      box(0, 0.205, base + 0.132 + 0.031 * side, 0.027, 0.23, 0.015, ceramic)
+      box(0, 0.214, base + 0.132 + 0.019 * side, 0.017, 0.22, 0.008, titanium)
+    }
+    for (let i = -3; i <= 3; i++) {
+      const y = i * 0.032
+      beam([0.187, y, base + 0.165], [0.214, y, base + 0.165], 0.024, iron, 0.005)
+      beam([0.188, y, base + 0.168], [0.209, y, base + 0.168], 0.021, i % 3 ? titanium : foil, 0.004)
+      beam([0.21, y - 0.004, base + 0.168], [0.214, y - 0.004, base + 0.168], 0.003, carbon, 0.004)
+    }
+    box(0, 0.201, base + 0.132, 0.024, 0.22, 0.049, iron)
+    for (let k = -5; k <= 5; k++) {
+      const y = 0.019 * k
+      beam([0.221, y - 0.0095, base + 0.106], [0.221, y + 0.0095, base + 0.158], 0.004, titanium)
+      beam([0.221, y - 0.0095, base + 0.158], [0.221, y + 0.0095, base + 0.106], 0.003, titanium)
+    }
+    box(0, 0.224, base + 0.13, 0.011, 0.034, 0.053, ceramic)
+    box(0, 0.23, base + 0.132, 0.004, 0.023, 0.017, paint)
+    lamp(0, 0.226, base + 0.171, 1)
+  }
+  beam([0.054, 0, -2.433], [0.054, 0, -1.126], 0.007, foil)
+  box(0, 0.128, -1.098, 0.169, 0.013, 0.016, titanium)
+  box(0, 0.196, -1.098, 0.023, 0.014, 0.072, iron)
+  lamp(0, 0.217, -1.1, 0)
+}
+
+function propulsion({ box, beam, tube, lamp }) {
+  const tip = [0.067, 0, 0]
+  tube(tip, -3.172, -3.057, 0.034, 0.025, iron, 16)
+  tube(tip, -3.181, -3.171, 0.034, 0.034, titanium, 16)
+  tube(tip, -3.183, -3.181, 0.026, 0.026, plasma, 16)
+  box(0, 0.102, -3.034, 0.034, 0.036, 0.135, titanium)
+  box(0, 0.121, -3.049, 0.008, 0.026, 0.09, iron)
+  box(0, 0.107, -2.867, 0.038, 0.081, 0.084, iron)
+  box(0, 0.128, -2.876, 0.011, 0.064, 0.053, cabin)
+  for (const side of [-1, 1]) {
+    const y = side * 0.055
+    beam([0.106, y, -3.068], [0.176, y, -2.775], 0.01, titanium)
+    beam([0.156, y, -2.762], [0.047, y, -2.502], 0.012, titanium)
+    beam([0.154, y, -2.791], [0.36, side * 0.011, -2.856], 0.013, ceramic)
+    beam([0.15, y, -2.626], [0.361, side * 0.011, -2.789], 0.014, titanium)
+    beam([0.107, y, -2.862], [0.268, side * 0.03, -2.799], 0.008, iron)
+    box(side * 0.22, 0.134, -2.747, 0.04, 0.036, 0.124, foil)
+  }
+  // Seven swept radiator vanes. Vary the chord towards the tip.
+  for (let k = 0; k < 15; k++) {
+    const s = k / 14
+    box(
+      0,
+      0.166 + 0.013 * k,
+      -2.703 - 0.119 * s,
+      0.012,
+      0.041 - 0.022 * s,
+      0.176 - 0.112 * s,
+      k % 3 === 0 ? iron : titanium,
+    )
+  }
+  box(0, 0.363, -2.821, 0.019, 0.033, 0.084, ceramic)
+  box(0, 0.347, -2.819, 0.011, 0.034, 0.08, paint)
+  lamp(0, 0.38, -2.84, 0)
 }
 
 export function navigatorModel() {
-  return [sector(12, 1, habitat), sector(6, 1, spokes), sector(1, 0, spine), sector(6, 0, engines)]
+  return [
+    sector(64, 1, rim),
+    sector(8, 1, ports),
+    sector(48, 1, collectors),
+    sector(4, 1, stays),
+    sector(1, 0, mast),
+    sector(8, 0, docking),
+    sector(6, 0, propellant),
+    sector(7, 0, propulsion),
+  ]
 }
