@@ -12,7 +12,7 @@
 - **轨道之上**。镜头从地球上空后退，等地球缩成小球，再沿领航员空间站的中心柱上升，穿出圆环。镜头正对大圆停留 7 秒，居住环缓缓旋转，左侧扇区里能看到地球。
 - **赤色荒原**。风沙沿山谷和路面翻卷，沙粒经过车灯时被照亮。
 
-背景每 95 秒循环一次。从冰原出发，第 23 秒开始拉远地球，第 47 至 54 秒停在空间站正面。随后镜头越过外环，穿过云层降落到赤色荒原，最后随风沙转入雪雾。
+背景每 112 秒循环一次。从冰原出发，第 23 秒开始拉远地球，第 47 至 54 秒停在空间站正面。随后镜头沿原路反向穿环，掠过中心柱，向地球推进。第 78 秒回到地球上空，沿原有路线穿云，第 92 秒抵达赤色荒原，最后随风沙转入雪雾。
 
 ![轨道之上](assets/navigator.jpg)
 
@@ -20,7 +20,9 @@
 
 用滚轮、上下滑动或方向键在首页、项目和关于我之间切换。手机上每屏展示一个项目，点项目下方的编号也能切换。背景在所有分屏及项目详情中连续播放。
 
-右下角可以暂停或恢复播放。页面离开前会把播放秒数保存在当前浏览器的本地存储，重新打开时从上次的位置继续。关闭本地存储时，每次打开均从冰原出发。系统开启“减少动态效果”时背景默认暂停。浏览器缺少 WebGL 2 支持时使用场景图和 CSS 转场。
+右下角可以暂停或恢复播放，也可以切换第二幕的画质。默认使用**高画质**，直接预载高码率原片。网速较慢时可选择**自动**，先加载小文件，缓冲充足后再切到高码率原片。切换画质会保留当前镜头。
+
+浏览器会记住画质和播放位置，重新打开时接着播放。关闭本地存储时，每次打开均以高画质从冰原出发。系统开启“减少动态效果”时背景默认暂停。浏览器缺少 WebGL 2 支持时使用场景图和 CSS 转场。
 
 点击右上角的音乐按钮开始加载并播放阿鲲的《开启新征程》。音乐独立循环，切换栏目或背景重新回到冰原时，音乐会继续播放。切到其他标签页时暂停，返回后继续。
 
@@ -28,18 +30,18 @@
 
 从仓库根目录启动静态 HTTP 服务，例如运行 `python -m http.server 8080` 后访问 [本地预览](http://localhost:8080/)。浏览器直接加载 ES 模块，无需安装前端依赖或编译。
 
-GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`cycles.js` 按时间轴播放第二幕，`lighting.js` 合成星空、大气辉光和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`orbit.js` 控制第二幕的透视镜头和地球位置，`navigator.js` 构建空间站模型，`station.js` 在视频加载期间或浏览器无法解码时用 WebGL 2 实时绘制空间站。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
+GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`cycles.js` 按时间轴播放第二幕，`lighting.js` 合成星空、大气辉光和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`orbit.js` 控制第二幕的透视镜头和地球位置，`navigator.js` 构建空间站模型。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
 
 ## 第二幕的光线追踪与合成
 
 造型参考《流浪地球》美术师的[空间站改版图](https://utopieselective.artstation.com/projects/Qz96yd)和 [MENG MMS-002 装配图](https://www.modellversium.de/kit/artikel.php?id=13174)。根据公开图像估算部件比例，并为穿环镜头和左侧地球调整内环开口。地球和空间站分别在 Blender Cycles 中渲染。独立旋转的云层会在海洋和陆地上投下阴影，空间站的舱灯、太阳直射和冷色补光会在钛合金、光伏板和隔热层上留下不同的反射。
 
-第二幕全长 38 秒，两个 H.264 版本都保留 1920 × 1080 的彩色画面，每秒 24 帧。浏览器先预载体积较小的版本。网络足够快或已缓存好当前段落时，再预载高码率原片，等原片在同一时间点准备好后切换。浏览器开启节省流量时优先使用小文件。暂停、续播和循环都使用整站的时间轴。
+第二幕全长 55 秒，共 1,320 帧。两个 H.264 版本都保留 1920 × 1080 的彩色画面，每秒 24 帧。拉远、停留和反向推进已在编码时连成一条影片。播放器在两档画质间切换时沿用同一条时间轴。缓冲期间会保留最近的 Cycles 画面并暂停镜头计时。首次打开时如果还没有解码出画面，会先使用 Cycles 静帧。设备无法播放高码率版本时会尝试同一镜头的轻量版。
 
 | 视频 | 文件大小 | 每层遮罩的分辨率 |
 | --- | ---: | ---: |
-| 高码率原片 `assets/orbit-cycles.mp4` | 87.0 MB | 1920 × 1080 |
-| 快速加载版 `assets/orbit-stream.mp4` | 7.9 MB | 960 × 540 |
+| 高码率原片 `assets/orbit-cycles.mp4` | 95.5 MB | 1920 × 1080 |
+| 快速加载版 `assets/orbit-stream.mp4` | 11.4 MB | 960 × 540 |
 
 两层遮罩与彩色画面编码在同一帧内。画面下方的红、绿通道保存地球和空间站的整体轮廓，蓝通道单独保留站体轮廓。网页用遮罩把星空和流星放到地球和站体后方，并根据太阳被遮挡的程度调整镜头光晕。
 
@@ -51,12 +53,12 @@ GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时�
 
 ```sh
 blender -b --factory-startup --python-exit-code 1 --python tools/build-navigator.py -- ../Navigator.blend
-blender -b --factory-startup --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit earth render 0 912
-blender -b ../Navigator.blend --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit station render 215 800
+blender -b --factory-startup --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit earth render 0 661
+blender -b ../Navigator.blend --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit station render 215 661
 node tools/encode-film.mjs ../cycles-orbit
 ```
 
-帧号从 0 开始，最后一个参数为结束帧的下一帧。空间站只渲染入画前后的一段。编码脚本先导出高码率原片，再用两遍编码生成快速加载版。重复执行时会跳过已经输出的帧。修改材质、灯光或镜头后，请改用新的输出目录。只需编辑动画工程时，可将 `render` 和后面的帧号替换为 `build`，生成 `earth.blend` 或 `station.blend`。
+帧号从 0 开始，最后一个参数为结束帧的下一帧。只需渲染到正面停留的中点，空间站从入画时开始渲染。编码脚本先合成彩色画面和遮罩，依次使用第 0 至 659 帧、第 660 至 1 帧，再从同一个无损文件分别进行两遍编码。重复渲染时会跳过已经输出的帧。修改材质、灯光或镜头后，请改用新的输出目录。只需编辑动画工程时，可将 `render` 和后面的帧号替换为 `build`，生成 `earth.blend` 或 `station.blend`。
 
 ## 素材
 

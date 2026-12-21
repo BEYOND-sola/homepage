@@ -1,7 +1,7 @@
 """Render the two synchronized Cycles passes for the orbital insert.
 
 Usage is in README.md. Time zero of each plate is the end of the ice ascent.
-Both cameras take their keyframes from the same path as the WebGL fallback.
+Both cameras follow the same path as the WebGL compositor.
 """
 
 import json
@@ -65,7 +65,7 @@ r.filepath = str(target / "f")
 scene.view_settings.view_transform = "AgX"
 scene.view_settings.look = "AgX - Medium High Contrast"
 scene.view_settings.exposure = 0
-scene.frame_start, scene.frame_end = 0, 38 * FPS - 1
+# Include one extra pose past the midpoint for the motion-blur shutter.
 poses = json.loads(
     subprocess.check_output(
         [
@@ -75,7 +75,7 @@ poses = json.loads(
             """
 import {orbitCamera,orbitDuration} from './orbit.js'
 import {filmLayout} from './cycles.js'
-console.log(JSON.stringify(Array.from({length:orbitDuration*24+1},(_,i)=>({
+console.log(JSON.stringify(Array.from({length:orbitDuration*24/2+2},(_,i)=>({
   ...orbitCamera(i/24,16/9,false), earth:filmLayout(i/24,16/9,false).earth
 }))))
 """,
@@ -84,6 +84,7 @@ console.log(JSON.stringify(Array.from({length:orbitDuration*24+1},(_,i)=>({
         encoding="utf-8",
     )
 )
+scene.frame_start, scene.frame_end = 0, len(poses) - 2
 
 
 def create(name, kind=None):
@@ -201,6 +202,7 @@ def make_earth():
         body.name = label
         bpy.ops.object.shade_smooth()
         body.rotation_mode = "ZYX"
+        # Retain the original 38-second rotation curve through the turnaround.
         for frame in (0, 38 * FPS):
             basis = Matrix.Rotation(-0.26, 3, "Z") @ Matrix.Rotation(-1.62, 3, "X")
             body.rotation_euler = (basis @ Matrix.Rotation(0.72 + rate * frame / FPS, 3, "Z")).to_euler("ZYX")
@@ -288,7 +290,7 @@ def make_station():
             obj.parent = rig
     cam = scene.camera
     cam.name = "Aft drive to centrifuge"
-    for i in range(8 * FPS - 2, 36 * FPS + 2):
+    for i in range(8 * FPS - 2, scene.frame_end + 2):
         p = poses[i]
         x, y, z = p["eye"]
         key(cam, "location", i, (x, -y, z))
@@ -384,7 +386,7 @@ def make_station():
     for z in [-2.138, -1.818, -1.498]:
         beacon_set("Propellant", (0.225, 0, z + 0.169), 0.0029, bpy.data.materials["Cabin"])
     bpy.ops.object.select_all(action="DESELECT")
-    scene.frame_start, scene.frame_end = 8 * FPS, 36 * FPS - 1
+    scene.frame_start = 8 * FPS
     r.motion_blur_shutter = 0.41
     cycles.samples = 24
     cycles.max_bounces = 4

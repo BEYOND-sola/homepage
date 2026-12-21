@@ -482,6 +482,7 @@ body[data-page='about'] .scroll :is(i, [data-i='scroll']) {
   }
 }
 .reel {
+  --control: 42px;
   gap: 22px;
 }
 .scene-title {
@@ -506,20 +507,23 @@ body[data-page='about'] .scroll :is(i, [data-i='scroll']) {
   background: #ffa06075;
 }
 #motion,
+#quality,
 .dismiss {
   border-radius: 50%;
   background: #0a101829;
   border: 1px solid #eaf3ff66;
   display: grid;
   place-items: center;
-  height: 42px;
-  width: 42px;
+  height: var(--control, 42px);
+  width: var(--control, 42px);
   transition:
     background 0.3s,
     border-color 0.3s;
   backdrop-filter: blur(8px);
 }
 #motion:hover,
+#quality:hover,
+#quality[aria-expanded='true'],
 .dismiss:hover {
   background: #dfeaff26;
   border-color: white;
@@ -527,6 +531,80 @@ body[data-page='about'] .scroll :is(i, [data-i='scroll']) {
 #motion svg {
   width: 18px;
   height: 18px;
+}
+.quality {
+  position: relative;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+#quality {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 99px;
+  width: 87px;
+  gap: 7px;
+  letter-spacing: inherit;
+}
+#quality svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.25s var(--ease);
+}
+#quality[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+#quality[aria-busy='true'] svg {
+  border: 1.5px solid #ffffff42;
+  border-top-color: var(--sun);
+  border-radius: 50%;
+  animation: buffering 0.9s linear infinite;
+}
+#quality[aria-busy='true'] path {
+  display: none;
+}
+@keyframes buffering {
+  to { transform: rotate(360deg); }
+}
+#quality-menu {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  right: 0;
+  min-width: 128px;
+  padding: 5px;
+  border: 1px solid #d9e9ff40;
+  border-radius: 15px;
+  background: #09111ece;
+  box-shadow: 0 10px 38px #0006;
+  backdrop-filter: blur(18px);
+}
+#quality-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 13px;
+  letter-spacing: inherit;
+  border-radius: 10px;
+  outline-offset: -2px;
+}
+#quality-menu button:hover,
+#quality-menu button:focus-visible {
+  background: #dfeaff18;
+}
+#quality-menu [aria-checked='true'] {
+  color: var(--sun);
+}
+#quality-menu [aria-checked='true']::after {
+  content: '';
+  width: 5px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  transform: translateY(-1px) rotate(45deg);
 }
 .project-steps {
   display: none;
@@ -1035,7 +1113,8 @@ dialog[open] {
     clip-path: inset(50%);
   }
   .reel {
-    gap: 13px;
+    --control: 39px;
+    gap: 12px;
   }
   .meter b {
     width: 15px;
@@ -1044,9 +1123,10 @@ dialog[open] {
     font-size: 0.84rem;
     letter-spacing: 0.075em;
   }
-  #motion {
-    width: 39px;
-    height: 39px;
+  #quality {
+    width: 76px;
+    font-size: 0.75rem;
+    gap: 5px;
   }
   .tech {
     margin-top: 19px;
@@ -1124,14 +1204,14 @@ dialog[open] {
 }
 @media (max-width: 354px) {
   .reel {
-    gap: 9px;
+    --control: 36px;
+    gap: 8px;
   }
   .meter b {
-    width: 9px;
+    width: 8px;
   }
-  #motion {
-    width: 36px;
-    height: 36px;
+  #quality {
+    width: 68px;
   }
   .brand {
     font-size: 0;
@@ -1261,9 +1341,8 @@ dialog[open] {
     top: 0;
     mask-image: none;
   }
-  #motion {
-    width: 36px;
-    height: 36px;
+  .reel {
+    --control: 36px;
   }
 }
 @media (max-height: 580px) and (min-width: 500px),

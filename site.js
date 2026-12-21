@@ -1,5 +1,5 @@
 import { initChapters } from './chapters.js'
-import { createCinema } from './cinema.js?v=stream1'
+import { createCinema } from './cinema.js?v=return1'
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]
@@ -57,6 +57,9 @@ const en = {
   code: 'Source code',
   nav: 'Main navigation',
   scenes: 'Background scenes',
+  quality: 'Quality',
+  high: 'High',
+  auto: 'Auto',
   sound: 'Play music',
   close: 'Close',
 }
@@ -73,6 +76,12 @@ const scenes = [
   ['赤色荒原', 'Red frontier'],
 ]
 const motion = $('#motion')
+const picker = $('.quality')
+const qualityButton = $('#quality')
+const menu = $('#quality-menu')
+const options = $$('[data-quality]')
+let quality = 'high'
+let buffering = false
 let playing = !reduced.matches
 const ticks = $$('.meter b')
 let scene = 0
@@ -100,6 +109,17 @@ function reflectSound() {
   sound.setAttribute('aria-label', sound.title)
 }
 
+function reflectQuality() {
+  const names = english ? en : zh
+  const label = names.quality + ' · ' + names[quality]
+  qualityButton.querySelector('span').textContent = names[quality]
+  qualityButton.title = buffering ? label + local([' · 正在缓冲', ' · Buffering']) : label
+  qualityButton.setAttribute('aria-label', qualityButton.title)
+  qualityButton.setAttribute('aria-busy', String(buffering))
+  for (const button of options)
+    button.setAttribute('aria-checked', String(button.dataset.quality === quality))
+}
+
 function setLanguage(useEnglish) {
   english = useEnglish
   const t = useEnglish ? en : zh
@@ -113,8 +133,10 @@ function setLanguage(useEnglish) {
   describeScene()
   reflectSound()
   reflectMotion()
+  reflectQuality()
 }
 try {
+  if (localStorage.getItem('beyond-quality') === 'auto') quality = 'auto'
   english = localStorage.getItem('beyond-language') === 'en'
 } catch {}
 setLanguage(english)
@@ -125,9 +147,60 @@ language.addEventListener('click', () => {
   } catch {}
 })
 
-const cinema = createCinema($('#cinema'), $$('.frame'), playing, (index) => {
-  scene = index
-  describeScene()
+const cinema = createCinema(
+  $('#cinema'),
+  $$('.frame'),
+  playing,
+  (index) => {
+    scene = index
+    describeScene()
+  },
+  quality,
+  (waiting) => {
+    buffering = waiting
+    reflectQuality()
+  },
+)
+
+function showQuality(open) {
+  menu.hidden = !open
+  qualityButton.setAttribute('aria-expanded', String(open))
+  if (open) menu.querySelector('[aria-checked="true"]').focus({ preventScroll: true })
+}
+qualityButton.addEventListener('click', () => showQuality(menu.hidden))
+for (const button of options) {
+  button.addEventListener('click', () => {
+    quality = button.dataset.quality
+    try {
+      localStorage.setItem('beyond-quality', quality)
+    } catch {}
+    reflectQuality()
+    cinema.setQuality(quality)
+    showQuality(false)
+    qualityButton.focus({ preventScroll: true })
+  })
+}
+picker.addEventListener('keydown', (event) => {
+  const key = event.key
+  if (key === 'Escape' && !menu.hidden) {
+    showQuality(false)
+    qualityButton.focus({ preventScroll: true })
+  } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+    if (menu.hidden) showQuality(true)
+    else {
+      const step = key === 'ArrowDown' ? 1 : -1
+      options[(options.indexOf(event.target) + step + options.length) % options.length].focus()
+    }
+  } else if (!menu.hidden && (key === 'Home' || key === 'End')) {
+    options.at(key === 'Home' ? 0 : -1).focus()
+  } else return
+  event.preventDefault()
+})
+document.addEventListener('pointerdown', (event) => {
+  if (!menu.hidden && !picker.contains(event.target)) showQuality(false)
+})
+document.addEventListener('focusin', (event) => {
+  if (!menu.hidden && !picker.contains(event.target)) showQuality(false)
 })
 
 function setMotion(value) {

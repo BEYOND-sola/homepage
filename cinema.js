@@ -1,8 +1,7 @@
 import { filmVertex, filmFragment } from './lighting.js?v=stream1'
-import { createCycles } from './cycles.js?v=stream1'
+import { createCycles } from './cycles.js?v=return1'
 import { createWeather, weatherAt } from './weather.js?v=stream1'
-import { createStation } from './station.js?v=alloy'
-import { orbitCamera, orbitDuration } from './orbit.js?v=alloy'
+import { cameraTime, orbitCamera, orbitDuration, pullDuration, holdDuration } from './orbit.js?v=return1'
 import { cloudFragment } from './clouds.js?v=weather'
 
 const bookmark = 'beyond-flight-v2'
@@ -31,15 +30,25 @@ function position(time) {
   }
 }
 
+export function restoreTime(saved, version) {
+  if (!Number.isFinite(saved) || saved < 0 || saved >= Number.MAX_SAFE_INTEGER) return 0
+  if (version === 4) return saved
+  if (version === 3) {
+    // Scale only the former seven-second departure. Preserve the local
+    // playhead in the launch, hold, descent and all subsequent laps.
+    const turn = orbitStart + pullDuration + holdDuration
+    const lap = saved % 95
+    const offset = Math.min(1, Math.max(0, (lap - turn) / 7)) * (pullDuration - 7)
+    return Math.floor(saved / 95) * cycle + lap + offset
+  }
+  const lap = saved % 66
+  return Math.floor(saved / 66) * cycle + lap + (lap >= 32 ? orbitDuration - 9 : 0)
+}
+
 function readTime() {
   try {
-    const { time: saved, version } = JSON.parse(localStorage.getItem(bookmark)) || {}
-    if (Number.isFinite(saved) && saved >= 0 && saved < Number.MAX_SAFE_INTEGER) {
-      if (version === 3) return saved
-      // Preserve the leg and its local playhead from the 66-second cut.
-      const lap = saved % 66
-      return Math.floor(saved / 66) * cycle + lap + (lap >= 32 ? orbitDuration - 9 : 0)
-    }
+    const { time, version } = JSON.parse(localStorage.getItem(bookmark)) || {}
+    return restoreTime(time, version)
   } catch {
     /* Private browsing can deny access to storage. */
   }
@@ -48,7 +57,7 @@ function readTime() {
 
 // The camera runs independently of the content panels, including their
 // scroll and dialog states. Save flight time, not a slide number or wall time.
-export function createCinema(canvas, frames, autoPlay, announce) {
+export function createCinema(canvas, frames, autoPlay, announce, quality = 'high', onBuffering = () => {}) {
   const meter = document.querySelector('.meter')
   const layer = canvas.parentElement
   const ready = frames.map(() => false)
@@ -57,6 +66,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   let lastSave = time
   let playing = autoPlay
   let shown = -1
+  let buffering = false
   let renderer,
     pending = 0,
     previous = null,
@@ -70,7 +80,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
 
   function save() {
     try {
-      localStorage.setItem(bookmark, JSON.stringify({ time, playing, version: 3 }))
+      localStorage.setItem(bookmark, JSON.stringify({ time, playing, version: 4 }))
     } catch {
       /* Playback still works when storage is disabled. */
     }
@@ -83,8 +93,6 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     announce(scene)
   }
 
-  // The realtime orbit can cover a seek or a slow video download.
-  // Keep the still out of the way when restoring a bookmark.
   function available(id) {
     return ready[id] || (id === 1 && renderer)
   }
@@ -120,15 +128,20 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     time = next
     previous = now
     display(scene)
+    let rendered = false
     if (renderer && available(a) && incoming) {
       // Keep the camera paused in place while maps load on a still frame.
       const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
-      renderer.draw(a, b, phase, time, mapped, playing)
-      canvas.classList.add('ready')
-    } else {
-      showPlate(scene)
-      canvas.classList.remove('ready')
+      rendered = renderer.draw(a, b, phase, time, mapped, playing)
     }
+    const waiting = renderer?.movie?.waiting ?? false
+    if (waiting) previous = null
+    if (waiting !== buffering) {
+      buffering = waiting
+      onBuffering(waiting)
+    }
+    if (!rendered) showPlate(scene)
+    canvas.classList.toggle('ready', rendered)
     meter.style.setProperty('--progress', (0.1 + 0.9 * progress).toFixed(3))
     if (time - lastSave >= 1) save()
     if (playing) refresh()
@@ -145,9 +158,13 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     save()
     refresh()
   }
+  function setQuality(mode) {
+    quality = mode
+    renderer?.movie?.setQuality(mode)
+  }
   function setup() {
     try {
-      renderer = createRenderer(canvas, frames, refresh)
+      renderer = createRenderer(canvas, frames, refresh, quality)
       if (!renderer) return
       frames.forEach((image, i) => {
         if (ready[i]) renderer.upload(i, image)
@@ -214,10 +231,10 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     else refresh()
   })
   refresh()
-  return { setPlaying }
+  return { setPlaying, setQuality }
 }
 
-function createRenderer(canvas, frames, refresh) {
+function createRenderer(canvas, frames, refresh, quality) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
     antialias: true,
@@ -251,7 +268,6 @@ function createRenderer(canvas, frames, refresh) {
   const film = program(filmVertex, filmFragment)
   const banks = program(filmVertex, cloudFragment)
   const weather = createWeather(gl, program)
-  const station = createStation(gl, program)
   const u = film.uniforms
   gl.useProgram(film.result)
   ;[u.outgoing, u.incoming, u.earth, u.clouds, u.turbulence, u.atmosphere].forEach((slot, i) =>
@@ -340,9 +356,9 @@ function createRenderer(canvas, frames, refresh) {
     })
   }
   resize()
-  const movie = createCycles(gl, refresh)
+  const movie = createCycles(gl, refresh, quality)
   function draw(a, b, p, t, blend, playing) {
-    if (!crop) return
+    if (!crop) return false
     const air = weatherAt(a, b, p)
     const inCloud =
       air.snow + air.dust > 0 || (a !== b && (a === 0 ? p < 0.625 : a === 1 ? p > 0.19 && p < 0.92 : true))
@@ -362,6 +378,9 @@ function createRenderer(canvas, frames, refresh) {
     const aspect = canvas.width / canvas.height
     const local = a === 1 && b === 1 ? (t % cycle) - orbitStart : null
     const insert = movie?.frame(local, playing, aspect, stacked)
+    // Only the horizon is procedural. A cold seek without a decoded
+    // picture uses the Cycles still until its matching frame arrives.
+    if (local !== null && !insert && cameraTime(local) >= 1.78) return false
     gl.useProgram(film.result)
     gl.uniform1i(u.negative, 7)
     gl.uniform1f(u.exposureMix, insert?.blend ?? 0)
@@ -390,7 +409,7 @@ function createRenderer(canvas, frames, refresh) {
     gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     weather(air, t, insert)
-    if (orbit?.visible && !insert) station(orbit, t)
+    return true
   }
   return { resize, upload, draw, movie }
 }

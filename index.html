@@ -14,17 +14,15 @@
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="preload" as="font" type="font/woff2" href="assets/zalando-expanded.woff2" crossorigin>
   <link rel="preload" as="image" href="assets/horizon.jpg">
-  <link rel="stylesheet" href="site.css?v=cycles">
+  <link rel="stylesheet" href="site.css?v=return1">
   <link rel="modulepreload" href="chapters.js">
-  <link rel="modulepreload" href="cinema.js?v=stream1">
+  <link rel="modulepreload" href="cinema.js?v=return1">
   <link rel="modulepreload" href="lighting.js?v=stream1">
-  <link rel="modulepreload" href="cycles.js?v=stream1">
+  <link rel="modulepreload" href="cycles.js?v=return1">
   <link rel="modulepreload" href="weather.js?v=stream1">
-  <link rel="modulepreload" href="orbit.js?v=alloy">
-  <link rel="modulepreload" href="station.js?v=alloy">
+  <link rel="modulepreload" href="orbit.js?v=return1">
   <link rel="modulepreload" href="clouds.js?v=weather">
-  <link rel="modulepreload" href="navigator.js?v=alloy">
-  <script type="module" src="site.js?v=stream1"></script>
+  <script type="module" src="site.js?v=return1"></script>
 </head>
 <body data-page="home">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -142,6 +140,16 @@
     <div class="reel" role="group" aria-label="背景场景" data-label="scenes">
       <span class="scene-title">冰原曙光</span>
       <div class="meter" aria-hidden="true"><b></b><b></b><b></b></div>
+      <div class="quality">
+        <button id="quality" type="button" aria-haspopup="menu" aria-controls="quality-menu" aria-expanded="false" aria-label="画质 · 高画质">
+          <span>高画质</span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3 10 5-5 5 5"/></svg>
+        </button>
+        <div id="quality-menu" role="menu" aria-label="画质" data-label="quality" hidden>
+          <button role="menuitemradio" type="button" data-quality="high" aria-checked="true" tabindex="-1" data-i="high">高画质</button>
+          <button role="menuitemradio" type="button" data-quality="auto" aria-checked="false" tabindex="-1" data-i="auto">自动</button>
+        </div>
+      </div>
       <button id="motion" aria-label="暂停背景动画" type="button">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
           <path class="pause" d="M6.5 5h3.5v14H6.5zm7.5 0h3.5v14H14z"/>

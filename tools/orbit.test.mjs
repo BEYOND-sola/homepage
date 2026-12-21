@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { orbitCamera, orbitDuration } from '../orbit.js'
-import { filmLayout, bufferedAhead, canUseOriginal, resumePoint } from '../cycles.js'
+import { cameraTime, orbitCamera, orbitDuration } from '../orbit.js'
+import { filmLayout, bufferedAhead, canUseOriginal, createCycles } from '../cycles.js'
+import { restoreTime } from '../cinema.js'
 import { navigatorModel } from '../navigator.js'
 
 const parts = navigatorModel()
@@ -34,8 +35,8 @@ test('the final lens faces the ring and the mast projects straight down', () => 
     assert.ok(focusX - (1.045 * r) / aspect > (stacked ? 0 : 0.5) && focusX + (1.045 * r) / aspect < 1)
     assert.ok(y - 1.045 * r > 0 && y + 1.045 * r < 1)
     const end = orbitCamera(31, aspect, stacked)
-    assert.ok(end.spin > frame.spin)
-    assert.deepEqual({ ...end, spin: frame.spin }, frame)
+    assert.ok(orbitCamera(orbitDuration / 2, aspect, stacked).spin > frame.spin)
+    assert.deepEqual(end, frame)
   }
 })
 
@@ -113,11 +114,11 @@ test('the Cycles plate is undistorted and covers the frame during the fly-throug
       } = filmLayout(t, aspect, stacked)
       assert.ok(Math.abs(w * wide - h * aspect) < 1e-6)
       assert.ok(Math.hypot((sun[0] - cx) * wide, sun[1] - cy) >= r - 1e-6)
-      if (t === 0 || t > 37.8) assert.equal(blend, 0)
-      if (t >= 1.8 && t <= 36.2) assert.equal(blend, 1)
-      if (t >= 9.2 && t <= 21.9) {
+      if (t === 0 || t > orbitDuration - 0.2) assert.equal(blend, 0)
+      if (t >= 1.8 && t <= orbitDuration - 1.8) assert.equal(blend, 1)
+      if (cameraTime(t) >= 9.2 && cameraTime(t) <= 21.9) {
         assert.ok(y + h <= 1 + 1e-6 && x + w <= 1 + 1e-6, 'Mast entrance is clipped')
-        if (t >= 14) assert.ok(x >= -1e-6 && y >= -1e-6, 'Ring is clipped')
+        if (cameraTime(t) >= 14) assert.ok(x >= -1e-6 && y >= -1e-6, 'Ring is clipped')
       }
       if (t >= 24 && t <= 31) {
         const ringX = (0.752 - x) / w,
@@ -148,17 +149,116 @@ test('a bookmark needs contiguous data, not buffered seconds from a different sh
   assert.ok(!canUseOriginal(bufferedAhead(ranges, 28), 28, false))
   assert.ok(canUseOriginal(bufferedAhead(ranges, 28), 28, true))
   assert.ok(!canUseOriginal(bufferedAhead(ranges, 29.3), 29.3, true))
-  assert.ok(canUseOriginal(1.5, 36.5, false))
+  assert.ok(canUseOriginal(1.5, orbitDuration - 1.5, false))
 })
 
-test('a slow resume fetches an upcoming keyframe without crossing the cut', () => {
-  assert.equal(resumePoint(23.5, 0.75), 26)
-  assert.equal(resumePoint(26.3, 0.9), 28)
-  assert.equal(resumePoint(37.2, 1.1), 37.2)
-  for (let i = 0; i < 38 * 24; i++) {
-    const time = i / 24,
-      cue = resumePoint(time, 4)
-    assert.ok(cue >= time && cue < orbitDuration)
-    if (cue !== time) assert.equal(cue % 2, 0)
+test('each return frame retraces its outbound frame, including the matte and glint', () => {
+  const pivot = orbitDuration / 2
+  assert.equal(orbitDuration, 55)
+  for (let i = 0; i <= pivot * 24; i++) {
+    const t = i / 24,
+      back = orbitDuration - t
+    for (const [aspect, stacked] of [
+      [16 / 9, false],
+      [390 / 844, true],
+    ]) {
+      const values = (t) => Object.values(filmLayout(t, aspect, stacked)).flat()
+      const outbound = values(t)
+      values(back).forEach((x, index) => assert.ok(Math.abs(outbound[index] - x) < 1e-9))
+    }
+    assert.ok(Math.abs(desktop(t).spin - desktop(back).spin) < 1e-9)
   }
+  assert.ok(Math.abs(desktop(pivot).spin - desktop(pivot - 1 / 24).spin) < 0.00005)
+})
+
+test('old bookmarks keep the same leg and new bookmarks keep the exact playhead', () => {
+  for (const [old, next] of [
+    [0, 0],
+    [23, 23],
+    [50, 50],
+    [54, 54],
+    [57.5, 66],
+    [61, 78],
+    [75, 92],
+    [85, 102],
+    [95, 112],
+    [156, 190],
+  ]) {
+    assert.equal(restoreTime(old, 3), next)
+    assert.equal(restoreTime(next, 4), next)
+  }
+  assert.equal(restoreTime(32, 2), 78)
+  assert.equal(restoreTime(NaN, 4), 0)
+  assert.equal(restoreTime(-10, 3), 0)
+})
+
+test('high is the default and buffering or changing quality keeps the last Cycles image', (t) => {
+  const videos = []
+  const createElement = () => {
+    const movie = Object.assign(new EventTarget(), {
+      paused: true,
+      seeking: false,
+      currentTime: 0,
+      readyState: 4,
+      buffered: { length: 0 },
+      canPlayType: () => 'probably',
+      play() {
+        this.paused = false
+        return Promise.resolve()
+      },
+      pause() {
+        this.paused = true
+      },
+    })
+    videos.push(movie)
+    return movie
+  }
+  const old = globalThis.document
+  globalThis.document = { createElement }
+  t.after(() => {
+    if (old) globalThis.document = old
+    else delete globalThis.document
+  })
+  const calls = []
+  const gl = {
+    getParameter: () => 4096,
+    activeTexture() {},
+    createTexture() {},
+    bindTexture() {},
+    texParameteri() {},
+    texImage2D(...args) {
+      if (args.at(-1)) calls.push(args.at(-1))
+    },
+  }
+  const movie = createCycles(gl, () => {})
+  const high = videos.find((video) => video.src)
+  assert.match(high.src, /orbit-cycles\.mp4/)
+  const draw = (time) => movie.frame(time, true, 16 / 9, false)
+  high.currentTime = 27
+  const held = draw(27)
+  assert.equal(held.blend, 1)
+  high.readyState = 2
+  assert.deepEqual(draw(27), held)
+  assert.equal(movie.waiting, true)
+  high.readyState = 1
+  assert.deepEqual(draw(27.5), held)
+  assert.equal(movie.waiting, true)
+  assert.equal(calls.length, 1)
+  movie.setQuality('auto')
+  draw(27.5)
+  const stream = videos.at(-1)
+  assert.match(stream.src, /orbit-stream\.mp4/)
+  assert.equal(calls.at(-1), stream)
+  assert.equal(movie.waiting, false)
+  movie.setQuality('high')
+  draw(27.5)
+  assert.equal(movie.waiting, true)
+  assert.equal(calls.at(-1), stream)
+  high.readyState = 4
+  draw(27.5)
+  assert.equal(calls.at(-1), high)
+  assert.equal(movie.waiting, false)
+  assert.equal(draw(null), null)
+  high.readyState = 1
+  assert.equal(draw(0), null)
 })

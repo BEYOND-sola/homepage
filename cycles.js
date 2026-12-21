@@ -1,4 +1,4 @@
-import { orbitCamera, orbitDuration } from './orbit.js?v=alloy'
+import { cameraTime, orbitCamera, orbitDuration } from './orbit.js?v=return1'
 
 const fps = 24,
   gate = 16 / 9
@@ -11,8 +11,9 @@ const ease = (a, b, x) => {
 // The PNG plates were rendered on a 16:9 gate. Use the presentation
 // timestamp (including on dropped frames) to anchor the atmosphere and
 // diffraction to the sphere in the *decoded* picture.
-export function filmLayout(time, aspect, stacked) {
-  const { globe, sun } = orbitCamera(time, gate, false)
+export function filmLayout(local, aspect, stacked) {
+  const time = cameraTime(local)
+  const { globe, sun } = orbitCamera(local, gate, false)
   const [x, y, r, w] = globe
   const drift = (23 + time) * 0.135 + 1.65
   const scale = 1.019 + 0.014 * Math.sin(drift)
@@ -34,18 +35,15 @@ export function filmLayout(time, aspect, stacked) {
   const fit = (0.209 * gate) / size
   // The rim clears all four edges at 21.92 s. Before that, filling
   // the screen prevents the edge of the render from cutting a truss.
-  const settle = ease(21.96, 24, time) * (1 - ease(31, 32.6, time))
+  const settle = ease(21.96, 24, time)
   const free = ease(4.4, 7.2, time) * (1 - ease(8.2, 13.2, time))
   const close = Math.min(1, gate / aspect)
   const h = mix(close, fit, settle) + free * (Math.min(fit, 1.55) - close)
   const width = (h * aspect) / gate
   const anchorX = stacked ? mix(0.752, 0.5, w) : 0.752
-  const follow = stacked
-    ? 0.071 * ease(1.1, 4.9, time) * (1 - ease(14.6, 23.9, time)) +
-      0.049 * ease(31, 33.8, time) * (1 - ease(34, 37.7, time))
-    : 0
+  const follow = stacked ? 0.071 * ease(1.1, 4.9, time) * (1 - ease(14.6, 23.9, time)) : 0
   // Keep the lower edge at the bottom of the screen for the mast
-  // entrance, and anchor the right edge as the station leaves frame.
+  // entrance and the return pass.
   const left = Math.min(1 - width, 0.752 - anchorX * width - follow)
   const center = 0.5 - h * (0.5 + (stacked ? 0.155 * settle : 0))
   const top = free > 0 ? Math.min(1 - h, center) : center
@@ -53,7 +51,7 @@ export function filmLayout(time, aspect, stacked) {
     rect: [left, top, width, h],
     earth: [cx, cy, radius, w],
     sun: [cx + (dx * clearance) / gate, cy + dy * clearance],
-    blend: ease(0.24, 1.78, time) * (1 - ease(orbitDuration - 1.78, orbitDuration - 0.24, time)),
+    blend: ease(0.24, 1.78, time),
   }
 }
 
@@ -73,30 +71,28 @@ export function canUseOriginal(ahead, time, selected) {
   return ahead >= Math.min(selected ? 0.55 : 4, Math.max(0.01, orbitDuration - time - 0.01))
 }
 
-// On a slow, uncached resume, fetch the next independently decodable
-// frame before the flight reaches it. Both encodes use two-second GOPs.
-export function resumePoint(time, latency) {
-  // The fly-through has more motion and needs a longer buffer.
-  const lead = Math.min(4.5, latency + (time >= 8 && time < 23 ? 1.9 : 0.8))
-  const keyframe = 2 * Math.ceil((time + lead) / 2)
-  return keyframe < orbitDuration ? keyframe : time
-}
-
 function openClip(file, refresh) {
-  const opened = performance.now()
   const movie = document.createElement('video')
   movie.muted = true
   movie.playsInline = true
   movie.preload = 'auto'
   movie.disablePictureInPicture = true
-  let cue = 0,
-    latency = 0,
-    presented = -1,
-    attempt = null,
-    lastSeek = -Infinity,
+  const state = {
+    movie,
+    failed: false,
+    sample,
+    pause,
+    release,
+    prime,
+    fail,
+    get buffering() {
+      return !movie.ended && movie.readyState < 3
+    },
+  }
+  let presented = -1,
+    primed = false,
+    pending = false,
     callback
-  const state = { movie, failed: false, sample, pause, release, prime }
-  const canTrack = 'requestVideoFrameCallback' in movie
   function watch(_, info) {
     presented = info.mediaTime
     callback = movie.requestVideoFrameCallback(watch)
@@ -107,110 +103,108 @@ function openClip(file, refresh) {
     pause()
     refresh()
   }
-  if (canTrack) callback = movie.requestVideoFrameCallback(watch)
-  movie.addEventListener(
-    'loadedmetadata',
-    () => {
-      latency = (performance.now() - opened) / 1000
-    },
-    { once: true },
-  )
-  const events = ['loadedmetadata', 'seeked', 'loadeddata', 'progress']
+  if (movie.requestVideoFrameCallback) callback = movie.requestVideoFrameCallback(watch)
+  const events = ['loadedmetadata', 'seeked', 'loadeddata', 'progress', 'canplay']
   for (const event of events) movie.addEventListener(event, refresh)
   movie.addEventListener('error', fail)
-  movie.src = new URL('assets/' + file, import.meta.url).href
+  movie.src = new URL('assets/' + file + '?v=return1', import.meta.url).href
 
   function pause(rewind = false) {
     if (!movie.paused) movie.pause()
     if (rewind) {
       if (movie.readyState >= 1 && movie.currentTime > 0) movie.currentTime = 0
       presented = -1
-      lastSeek = -Infinity
-      cue = 0
+      primed = false
     }
   }
   function release() {
     pause()
-    if (canTrack) movie.cancelVideoFrameCallback(callback)
+    if (callback !== undefined) movie.cancelVideoFrameCallback(callback)
     for (const event of events) movie.removeEventListener(event, refresh)
     movie.removeEventListener('error', fail)
     movie.removeAttribute('src')
     movie.load()
   }
-  // Browsers cap speculative media downloads. For a restored bookmark
-  // prime its range once, instead of waiting for all the preceding bytes.
+  // A restored bookmark may be far beyond the initial preload. Request
+  // its range once, without skipping ahead to a different camera pose.
+  function seek(time) {
+    primed = true
+    presented = -1
+    movie.currentTime = time
+  }
   function prime(time) {
     if (
-      lastSeek === -Infinity &&
-      time > 0.26 &&
+      !primed &&
+      !state.failed &&
       movie.readyState >= 1 &&
       !movie.seeking &&
-      bufferedAhead(movie.buffered, time) === 0
-    ) {
-      lastSeek = performance.now()
-      presented = -1
-      movie.currentTime = time
-    }
+      time > 0.2 &&
+      !bufferedAhead(movie.buffered, time)
+    )
+      seek(time)
   }
   function sample(local, playing) {
     if (state.failed) return null
-    if (!playing) {
-      cue = 0
-      pause()
+    if (!playing) pause()
+    if (movie.readyState >= 1 && !movie.seeking) {
+      const drift = local - movie.currentTime
+      if (Math.abs(drift) > (playing ? 0.18 : 0.021)) {
+        seek(local)
+      } else if (playing) {
+        const rate = Math.abs(drift) > 0.068 ? 1 + Math.sign(drift) * 0.045 : 1
+        if (movie.playbackRate !== rate) movie.playbackRate = rate
+      }
     }
-    if (cue > local + 0.025) return null
-    if (playing && movie.paused && !movie.ended && !attempt) {
-      attempt = movie
+    if (playing && movie.paused && !movie.ended && !pending) {
+      pending = true
+      movie
         .play()
-        .catch((e) => {
-          if (e.name !== 'AbortError') fail()
+        .catch((error) => {
+          if (error.name !== 'AbortError') fail()
         })
         .finally(() => {
-          attempt = null
+          pending = false
         })
     }
-    if (movie.readyState < 1 || movie.seeking) return null
-    const drift = local - movie.currentTime
-    const now = performance.now()
-    if (!playing ? Math.abs(drift) > 0.021 : Math.abs(drift) > 0.26 && now - lastSeek > 1400) {
-      // Request a missing range once on resume. Chasing a moving target
-      // on a slow link would constantly cancel the download in progress.
-      const ahead = bufferedAhead(movie.buffered, local)
-      if (lastSeek === -Infinity || !playing || ahead > 0.25) {
-        const cold = playing && lastSeek === -Infinity && latency > 0.25 && ahead === 0
-        cue = cold ? resumePoint(local, latency) : local
-        if (cue > local) pause()
-        lastSeek = now
-        presented = -1
-        movie.currentTime = cue
-      }
-      return null
-    }
-    if (playing) {
-      const rate = Math.abs(drift) > 0.068 ? 1 + Math.sign(drift) * 0.045 : 1
-      if (movie.playbackRate !== rate) movie.playbackRate = rate
-    }
-    if (movie.readyState < 2) return null
-    const tracked = canTrack && presented >= 0 && Math.abs(movie.currentTime - presented) < 0.12
-    const time = tracked ? presented : Math.floor(movie.currentTime * fps) / fps
+    if (movie.readyState < 2 || movie.seeking) return null
+    const tracked = presented >= 0 && Math.abs(movie.currentTime - presented) < 0.12
+    const time = tracked
+      ? presented
+      : Math.min(orbitDuration - 1 / fps, Math.floor(movie.currentTime * fps) / fps)
     return Math.abs(time - local) <= 0.18 ? time : null
   }
   return state
 }
 
-// Decode at most one stream in steady state. During handoff keep the
-// current picture until the other decoder presents a matching frame.
-export function createCycles(gl, refresh) {
+// Both encodes contain the complete camera path. Keep the last uploaded
+// frame and its exact matte coordinates until the next sample is ready.
+export function createCycles(gl, refresh, quality = 'high') {
   const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
   if (limit < 1920 || !document.createElement('video').canPlayType('video/mp4; codecs="avc1.640032"'))
     return null
-  const stream = openClip('orbit-stream.mp4', refresh)
-  const start = performance.now()
-  const allowOriginal = limit >= 2160 && !navigator.connection?.saveData
-  let original,
+  let stream,
+    original,
     source,
     uploaded = -1,
-    active = false
+    active = false,
+    waiting = false
+  let streamStart
+  const highSupported = limit >= 2160
+  function prepare(t) {
+    const forceHigh = quality === 'high' && highSupported && !original?.failed
+    if (!forceHigh && !stream) {
+      streamStart = performance.now()
+      stream = openClip('orbit-stream.mp4', refresh)
+    }
+    if (original || !highSupported) return
+    const ahead = stream ? bufferedAhead(stream.movie.buffered, t) : 0
+    const fast = ahead >= 7 && performance.now() - streamStart < 3500
+    const complete = ahead >= orbitDuration - t - 0.05
+    if (forceHigh || stream?.failed || (!navigator.connection?.saveData && (fast || complete))) {
+      original = openClip('orbit-cycles.mp4', refresh)
+    }
+  }
+  prepare(0)
   gl.activeTexture(gl.TEXTURE7)
   const texture = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, texture)
@@ -220,73 +214,78 @@ export function createCycles(gl, refresh) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
   function pause(rewind = false) {
-    stream.pause(rewind)
+    stream?.pause(rewind)
     original?.pause(rewind)
   }
   function release() {
-    stream.release()
+    stream?.release()
     original?.release()
     gl.deleteTexture(texture)
   }
+  function setQuality(mode) {
+    quality = mode
+    refresh()
+  }
   function frame(local, playing, aspect, stacked) {
-    const t = local ?? 0
-    if (!original && limit >= 2160) {
-      const ahead = bufferedAhead(stream.movie.buffered, t)
-      const fast = ahead >= 7 && performance.now() - start < 3500
-      const complete = ahead >= orbitDuration - t - 0.05
-      if (
-        stream.failed ||
-        (allowOriginal && (fast || complete || (!playing && local !== null && ahead >= 0.5)))
-      ) {
-        original = openClip('orbit-cycles.mp4', refresh)
-      }
-    }
+    waiting = false
+    prepare(local ?? 0)
     if (local === null) {
       if (active) {
         active = false
         pause(true)
+        uploaded = -1
+        source = null
       }
       return null
     }
     active = true
-    if (original && !original.failed) original.prime(local)
+    original?.prime(local)
+    const adaptive = quality === 'auto' && !stream?.failed
     const high =
       original &&
       !original.failed &&
-      (stream.failed ||
-        !playing ||
-        canUseOriginal(bufferedAhead(original.movie.buffered, local), local, source === original))
+      (!adaptive ||
+        (!navigator.connection?.saveData &&
+          canUseOriginal(bufferedAhead(original.movie.buffered, local), local, source === original)))
     let clip = high ? original : stream
     let time = clip.sample(local, playing)
-    if (time === null && high && !stream.failed) {
+    if (high && adaptive && (time === null || (playing && clip.buffering))) {
       clip = stream
-      time = stream.sample(local, playing)
-    } else if (time !== null) {
-      if (high) stream.pause()
+      time = clip.sample(local, playing)
+    }
+    if (time !== null) {
+      if (clip === original) stream?.pause()
       else original?.pause()
-    }
-    if (time === null) {
-      if (uploaded < 0 || Math.abs(uploaded - local) > 0.18) return null
-      time = uploaded
-      clip = source
-    }
-    const framing = filmLayout(time, aspect, stacked)
-    if (framing.blend === 0) return null
+    } else if (!adaptive) stream?.pause()
+
     gl.activeTexture(gl.TEXTURE7)
     gl.bindTexture(gl.TEXTURE_2D, texture)
-    if (source !== clip || uploaded !== time) {
+    if (time !== null && (clip !== source || uploaded !== time)) {
       try {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, clip.movie)
+        source = clip
+        uploaded = time
       } catch {
-        clip.failed = true
-        clip.pause()
-        refresh()
-        return null
+        clip.fail()
+        time = null
       }
-      source = clip
-      uploaded = time
     }
-    return framing
+    // Stop the flight clock too. A network stall cannot skip any part
+    // of the hold, skip the return, or cause a seek to chase wall time.
+    const unavailable = stream?.failed && (!highSupported || original?.failed)
+    // HAVE_CURRENT_DATA is enough to display a still, but advancing on
+    // it would repeatedly seek into the unbuffered part of the video.
+    waiting = !unavailable && (time === null || (playing && clip.buffering))
+    if (uploaded < 0 || unavailable) return null
+    return filmLayout(uploaded, aspect, stacked)
   }
-  return { frame, pause, release }
+  return {
+    frame,
+    pause,
+    release,
+    setQuality,
+    get waiting() {
+      return waiting
+    },
+  }
 }
