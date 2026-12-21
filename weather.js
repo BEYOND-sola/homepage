@@ -107,6 +107,10 @@ precision highp float;
 in vec2 uv;
 in vec4 tint;
 in float width,trailLength;
+uniform sampler2D negative;
+uniform vec2 viewport;
+uniform vec4 gate;
+uniform float exposureMix;
 out vec4 color;
 void main() {
   float trail=1.-smoothstep(.0,trailLength,uv.x);
@@ -117,7 +121,14 @@ void main() {
   float flare=exp2(-head*.32)*(1.-smoothstep(.023,.04,length(uv)));
   float line=(spine+glow)*smoothstep(-width,width,uv.x);
   vec3 light=tint.rgb*(line+.69*flare)+vec3(1.,.96,.9)*exp2(-head*head*.24)*1.94;
-  color=vec4(light*tint.a,1.);
+  float visible=1.;
+  if(exposureMix>0.) {
+    vec2 p=gl_FragCoord.xy/viewport;
+    p=gate.xy+vec2(p.x,1.-p.y)*gate.zw;
+    if(all(greaterThanEqual(p,vec2(0.)))&&all(lessThanEqual(p,vec2(1.))))
+      visible-=texture(negative,vec2(p.x,.5+.5*p.y)).r*exposureMix;
+  }
+  color=vec4(light*tint.a*visible,1.);
 }`
 
 function smooth(from, to, p) {
@@ -136,7 +147,7 @@ export function weatherAt(a, b, p) {
 export function createWeather(gl, program) {
   const wind = program(squallVertex, squallFragment)
   const shower = program(meteorVertex, meteorFragment)
-  return function drawWeather({ snow, dust, orbit, lift }, time) {
+  return function drawWeather({ snow, dust, orbit, lift }, time, insert) {
     const { drawingBufferWidth: w, drawingBufferHeight: h } = gl
     function field(pass, amount, count, sand) {
       if (amount <= 0) return
@@ -148,6 +159,11 @@ export function createWeather(gl, program) {
       if (pass === wind) {
         gl.uniform1i(u.sand, sand ? 1 : 0)
         gl.uniform1f(u.lift, lift)
+      }
+      if (pass === shower) {
+        gl.uniform1i(u.negative, 7)
+        gl.uniform1f(u.exposureMix, insert?.blend ?? 0)
+        if (insert) gl.uniform4fv(u.gate, insert.rect)
       }
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count)
     }

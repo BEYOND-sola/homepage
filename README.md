@@ -28,21 +28,32 @@
 
 从仓库根目录启动静态 HTTP 服务，例如运行 `python -m http.server 8080` 后访问 [本地预览](http://localhost:8080/)。浏览器直接加载 ES 模块，无需安装前端依赖或编译。
 
-GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`lighting.js` 绘制星球、光照和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`orbit.js` 控制第二幕的透视镜头和地球位置，`navigator.js` 构建空间站模型，`station.js` 用 WebGL 2 实时绘制金属反射、太阳投影和舱灯。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
+GitHub Pages 从 `main` 分支的根目录发布。`cinema.js` 管理播放时间和进度存储，`cycles.js` 按时间轴播放第二幕，`lighting.js` 合成星空、大气辉光和飞行镜头。`clouds.js` 负责体积云和贴地雾，`weather.js` 绘制风雪、沙粒和流星。`orbit.js` 控制第二幕的透视镜头和地球位置，`navigator.js` 构建空间站模型，`station.js` 在视频加载期间或浏览器无法解码时用 WebGL 2 实时绘制空间站。`chapters.js` 负责分屏导航。中英文项目介绍在 `index.html` 和 `site.js` 中。
 
-## 空间站模型
+## 第二幕的光线追踪与合成
 
-造型参考《流浪地球》美术师的[空间站改版图](https://utopieselective.artstation.com/projects/Qz96yd)和 [MENG MMS-002 装配图](https://www.modellversium.de/kit/artikel.php?id=13174)。根据公开图像估算部件比例，并为穿环镜头和左侧地球调整内环开口。网页用微表面反射和动态阴影模拟光照。
+造型参考《流浪地球》美术师的[空间站改版图](https://utopieselective.artstation.com/projects/Qz96yd)和 [MENG MMS-002 装配图](https://www.modellversium.de/kit/artikel.php?id=13174)。根据公开图像估算部件比例，并为穿环镜头和左侧地球调整内环开口。地球和空间站分别在 Blender Cycles 中渲染。独立旋转的云层会在海洋和陆地上投下阴影，空间站的舱灯、太阳直射和冷色补光会在钛合金、光伏板和隔热层上留下不同的反射。
 
-安装 Node.js 22.7 或更新版本后，可用 `node --test tools/orbit.test.mjs` 检查出场次序、构图和总览时地球是否被遮挡。用 Blender 5 和同一份几何数据可以生成可编辑的总览场景，内含分组网格、旋转控制、贴图和 Cycles 灯光。
+第二幕全长 38 秒，每秒 24 帧。网页使用单个 H.264 视频 `assets/orbit-cycles.mp4`。每帧上半部分是 1920 × 1080 的预乘颜色，下半部分是同步的两层遮罩。红、绿通道保存地球和空间站的整体轮廓，蓝通道单独保留站体轮廓。网页用遮罩把星空和流星放到地球和站体后方，并根据太阳被遮挡的程度调整镜头光晕。暂停、续播和循环都使用整站的时间轴。
+
+### 重新渲染
+
+安装 Node.js 22.7 或更新版本后，可用 `node --test tools/orbit.test.mjs` 检查出场次序、构图和总览时地球是否被遮挡。项目用 Blender 5.3 和 FFmpeg（含 libx264）生成网页视频。支持 OptiX 时使用 GPU，其他情况下使用 CPU。
+
+在仓库旁新建 `cycles-orbit` 目录，放入下方来源的 `8k_earth_daymap.jpg`、`8k_earth_nightmap.jpg` 和 `8k_earth_clouds.jpg`。在仓库根目录运行以下命令，原始工程和 16 位 RGBA 序列需要约 25 GB 可用空间。
 
 ```sh
-blender -b --factory-startup --python tools/build-navigator.py -- ../Navigator.blend
+blender -b --factory-startup --python-exit-code 1 --python tools/build-navigator.py -- ../Navigator.blend
+blender -b --factory-startup --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit earth render 0 912
+blender -b ../Navigator.blend --python-exit-code 1 --python tools/cycles-film.py -- ../cycles-orbit station render 215 800
+node tools/encode-film.mjs ../cycles-orbit
 ```
+
+帧号从 0 开始，最后一个参数为结束帧的下一帧。空间站只渲染入画前后的一段。重复执行时会跳过已经输出的帧。修改材质、灯光或镜头后，请改用新的输出目录。只需编辑动画工程时，可将 `render` 和后面的帧号替换为 `build`，生成 `earth.blend` 或 `station.blend`。
 
 ## 素材
 
-- 冰原、荒原和壁纸项目封面由 ImageGen 为本站生成。轨道场景的静态备用图截自本站 WebGL 画面。银河预览取自[重邮天协](https://beyond-sola.github.io/)的实时星图。
+- 冰原、荒原和壁纸项目封面由 ImageGen 为本站生成。轨道场景的静态备用图由 Cycles 渲染帧和本站星空合成。银河预览取自[重邮天协](https://beyond-sola.github.io/)的实时星图。
 - 背景音乐为阿鲲《开启新征程》，文件为 `assets/journey.mp3`。
-- 地表和云层贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/) 的 Earth Day Map 和 Earth Clouds，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。原图在浏览器中实时投影、调色和渲染。
+- 地表、夜景和云层贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/) 的 Earth Day Map、Earth Night Map 和 Earth Clouds，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。原图经球面投影、通道分离、调色和光照渲染后用于影片和网页。
 - Zalando Sans Expanded 字体使用 [SIL Open Font License](assets/OFL.txt)。

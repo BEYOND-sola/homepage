@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { orbitCamera, orbitDuration } from '../orbit.js'
+import { filmLayout } from '../cycles.js'
 import { navigatorModel } from '../navigator.js'
 
 const parts = navigatorModel()
@@ -87,6 +88,47 @@ test('Earth stays clear of the left aperture throughout the seven-second hold', 
             assert.fail('Earth is occluded at ' + (24 + tick / 12) + 's')
           }
         }
+      }
+    }
+  }
+})
+
+test('the Cycles plate is undistorted and covers the frame during the fly-through', () => {
+  const wide = 16 / 9
+  for (const [aspect, stacked] of [
+    [wide, false],
+    [21 / 9, false],
+    [4 / 3, false],
+    [390 / 844, true],
+    [320 / 820, true],
+    [3 / 4, true],
+  ]) {
+    for (let i = 0; i < orbitDuration * 24; i++) {
+      const t = i / 24
+      const {
+        rect: [x, y, w, h],
+        earth: [cx, cy, r],
+        sun,
+        blend,
+      } = filmLayout(t, aspect, stacked)
+      assert.ok(Math.abs(w * wide - h * aspect) < 1e-6)
+      assert.ok(Math.hypot((sun[0] - cx) * wide, sun[1] - cy) >= r - 1e-6)
+      if (t === 0 || t > 37.8) assert.equal(blend, 0)
+      if (t >= 1.8 && t <= 36.2) assert.equal(blend, 1)
+      if (t >= 9.2 && t <= 21.9) {
+        assert.ok(y + h <= 1 + 1e-6 && x + w <= 1 + 1e-6, 'Mast entrance is clipped')
+        if (t >= 14) assert.ok(x >= -1e-6 && y >= -1e-6, 'Ring is clipped')
+      }
+      if (t >= 24 && t <= 31) {
+        const ringX = (0.752 - x) / w,
+          ringY = (0.5 - y) / h
+        const radius = (0.209 * wide) / h
+        assert.ok(
+          ringX - (radius * 1.045) / aspect > (stacked ? 0 : 0.5) && ringX + (radius * 1.045) / aspect < 1,
+        )
+        assert.ok(ringY - radius * 1.045 > 0 && ringY + radius * 1.045 < 1)
+        assert.ok((cx - x) / w < ringX)
+        assert.ok(Math.abs(r / h - orbitCamera(t, aspect, stacked).globe[2]) < 1e-6)
       }
     }
   }

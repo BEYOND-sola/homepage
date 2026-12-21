@@ -365,7 +365,7 @@ h1 {
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 5px 20px #0309153b);
+  filter: drop-shadow(0 2px 6px #03091552) drop-shadow(0 5px 20px #0309153b);
 }
 .roles {
   gap: 21px;
@@ -911,6 +911,20 @@ dialog[open] {
   (max-aspect-ratio: 1/1) and (min-height: 880px) {
   #cinema {
     --stacked: 1;
+  }
+  /* Keep the entire Cycles still below the heading without WebGL.
+     Transforms leave the launch camera's layout measurements intact. */
+  .frame:nth-child(2) {
+    object-fit: contain;
+    transform-origin: 75.2% 50%;
+    translate: -25.2% 15.5%;
+    scale: 1.18;
+    mask-image: radial-gradient(circle at 75.2% 50%, black 22vw, transparent 25vw);
+  }
+}
+@media (max-aspect-ratio: 2/3) {
+  .frame:nth-child(2) {
+    scale: 1.9;
   }
 }
 @media (max-width: 670px) {

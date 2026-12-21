@@ -11,7 +11,10 @@ precision highp float;
 in vec2 screen;
 out vec4 color;
 uniform sampler2D outgoing, incoming, earth, clouds, turbulence;
-uniform sampler2D atmosphere;
+uniform sampler2D atmosphere, negative;
+uniform float exposureMix;
+uniform vec4 gate, sphere;
+uniform vec2 sourceSun;
 uniform bool inCloud;
 uniform ivec2 shots;
 uniform float clock, phase, mapped;
@@ -305,6 +308,60 @@ vec3 retreat(vec2 uv) {
   result+=gold*t*(.13*haze(flare,.39)+.24*exp2(-abs(flare.y)*148.)*haze(flare,.85));
   return result;
 }
+
+// The upper half of the frame holds premultiplied Cycles colour, the
+// lower half holds the combined (RG) and station-only (B) mattes.
+float coverage(vec2 p) {
+  return texture(negative,p*vec2(1.,.5)+vec2(0.,.5)).r;
+}
+vec3 developed(vec2 uv) {
+  const vec2 filmSize=vec2(1.77777778,1.);
+  vec2 p=gate.xy+screen*gate.zw;
+  vec2 sampleUV=clamp(p,vec2(.00027,.0005),vec2(.99973,.9995));
+  float valid=step(0.,min(p.x,p.y))*step(max(p.x,p.y),1.);
+  vec3 plate=texture(negative,sampleUV*vec2(1.,.5)).rgb*valid;
+  vec3 masks=texture(negative,sampleUV*vec2(1.,.5)+vec2(0.,.5)).rgb*valid;
+  float matte=masks.g;
+  vec2 field=(uv-vec2(0.,.69))*aspect+vec2(-.082*sphere.w,-.27+.18*sphere.w);
+  vec3 sky=stars(field)+.23*starField(field*37.,.92);
+  vec2 light=(p-sourceSun)*filmSize;
+  vec2 radial=(p-sphere.xy)*filmSize;
+  float radius=sphere.z;
+  float altitude=length(radial)-radius;
+  float exposure=smoothstep(.07,.53,sphere.w);
+  float incidence=dot(normalize(radial),normalize((sourceSun-sphere.xy)*filmSize));
+  float day=smoothstep(-.25,.70,incidence);
+  float nearSun=haze(light,.301);
+  // As the camera leaves the glare at the horizon the exposure opens
+  // up. The terrestrial specular lobe and cloud shadows are in the plate.
+  plate*=mix(vec3(.38,.51,.64)+nearSun*vec3(.73,.41,.13),vec3(1.),exposure);
+  vec3 rgb=plate+(1.-matte)*sky;
+  float width=clamp(.011*radius,.00092,.014);
+  float atmosphere=exp2(-abs(altitude)/width);
+  float outer=exp2(-abs(altitude)/(width*3.7));
+  float occlusion=1.-smoothstep(.05,.95,masks.b);
+  vec3 scatter=vec3(.067,.29,.76)*(.83*atmosphere+.31*outer);
+  scatter+=vec3(.51,.82,1.)*exp2(-abs(altitude)*2.6/width)*.44;
+  rgb+=scatter*(.135+.93*day)*occlusion;
+  rgb+=vec3(.024,.066,.138)*smoothstep(.62,1.,incidence)*exp2(-abs(altitude)/max(.02,.15*radius))*occlusion;
+  // Narrow optical streak and soft veiling light around the actual sun.
+  float scale=mix(1.,.43,sphere.w);
+  vec2 q=light/scale;
+  float direct=1.-.76*matte*smoothstep(.0,.11,sphere.w);
+  // Resolve the disk behind the trusses. A partial eclipse dims the
+  // entire lens streak, including the regions away from the silhouette.
+  if(length((sourceSun-sphere.xy)*filmSize)>radius+.015){
+    vec2 dx=vec2(.0022,0.),dy=vec2(0.,.0039);
+    float eclipse=coverage(sourceSun)*.36;
+    eclipse+=.16*(coverage(sourceSun+dx)+coverage(sourceSun-dx)+coverage(sourceSun+dy)+coverage(sourceSun-dy));
+    direct*=1.-.93*eclipse;
+  }
+  vec3 bloom=solar(q)*(.62+.36*(1.-sphere.w));
+  bloom+=vec3(1.,.603,.301)*(.084*haze(q,.38)+.13*exp2(-abs(q.y)*256.)*haze(q,.69));
+  rgb+=bloom*direct;
+  rgb+=vec3(1.,.74,.41)*nearSun*(.081+.33*exp2(-abs(altitude)*14.))*(1.-sphere.w);
+  return rgb;
+}
 vec3 launch(float p) {
   float rise=ease(p/.59);
   float roll=sin(3.14159265*rise);
@@ -379,7 +436,11 @@ void main() {
   if(shots.x==shots.y) {
     vec2 uv=viewRay(rectA,shots.x,1.,0.,0.,vec2(.5));
     if(shots.x==0) result=mountains(outgoing,uv,stars(uv*aspect));
-    else if(shots.x==1) result=retreat(uv);
+    else if(shots.x==1) {
+      if(exposureMix<=0.) result=retreat(uv);
+      else if(exposureMix>=1.) result=developed(uv);
+      else result=mix(retreat(uv),developed(uv),exposureMix);
+    }
     else result=desert(textureLod(outgoing,uv,0.).rgb,uv);
   } else if(shots.x==0) result=launch(phase);
   else if(shots.x==1) result=reentry(phase);

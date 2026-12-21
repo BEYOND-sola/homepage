@@ -1,5 +1,6 @@
-import { filmVertex, filmFragment } from './lighting.js?v=alloy'
-import { createWeather, weatherAt } from './weather.js'
+import { filmVertex, filmFragment } from './lighting.js?v=cycles'
+import { createCycles } from './cycles.js?v=cycles'
+import { createWeather, weatherAt } from './weather.js?v=cycles'
 import { createStation } from './station.js?v=alloy'
 import { orbitCamera, orbitDuration } from './orbit.js?v=alloy'
 import { cloudFragment } from './clouds.js?v=weather'
@@ -82,8 +83,8 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     announce(scene)
   }
 
-  // The orbit is entirely procedural. Its still is only a fallback and
-  // must never flash in front of the Earth while restoring a bookmark.
+  // The realtime orbit can cover a seek or a slow video download.
+  // Keep the still out of the way when restoring a bookmark.
   function available(id) {
     return ready[id] || (id === 1 && renderer)
   }
@@ -101,7 +102,10 @@ export function createCinema(canvas, frames, autoPlay, announce) {
       refresh()
       return
     }
-    const next = time + (previous !== null && playing ? (now - previous) / 1000 : 0)
+    // Shader compilation on a cold start can block the first paint for
+    // several seconds. Never count that delay as part of a restored shot.
+    const elapsed = previous !== null && playing ? (now - previous) / 1000 : 0
+    const next = time + Math.min(elapsed, 0.1)
     const { a, b, phase, scene, progress } = position(next)
     // Reentry is entirely sky until the first break in the cloud deck.
     // Allow the desert plate to keep downloading during those six seconds.
@@ -119,7 +123,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
     if (renderer && available(a) && incoming) {
       // Keep the camera paused in place while maps load on a still frame.
       const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
-      renderer.draw(a, b, phase, time, mapped)
+      renderer.draw(a, b, phase, time, mapped, playing)
       canvas.classList.add('ready')
     } else {
       showPlate(scene)
@@ -135,6 +139,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   }
   function setPlaying(enabled) {
     playing = enabled
+    if (!playing) renderer?.movie?.pause()
     layer.classList.toggle('still', !enabled)
     previous = null
     save()
@@ -142,7 +147,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   }
   function setup() {
     try {
-      renderer = createRenderer(canvas, frames)
+      renderer = createRenderer(canvas, frames, refresh)
       if (!renderer) return
       frames.forEach((image, i) => {
         if (ready[i]) renderer.upload(i, image)
@@ -159,6 +164,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   layer.classList.toggle('still', !playing)
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault()
+    renderer?.movie?.release()
     renderer = null
     showPlate(shown)
     canvas.classList.remove('ready')
@@ -195,6 +201,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   }).observe(canvas)
 
   function leave() {
+    renderer?.movie?.pause()
     cancelAnimationFrame(pending)
     pending = 0
     previous = null
@@ -210,7 +217,7 @@ export function createCinema(canvas, frames, autoPlay, announce) {
   return { setPlaying }
 }
 
-function createRenderer(canvas, frames) {
+function createRenderer(canvas, frames, refresh) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
     antialias: true,
@@ -307,7 +314,7 @@ function createRenderer(canvas, frames) {
       h = canvas.clientHeight
     if (!w || !h) return
     stacked = getComputedStyle(canvas).getPropertyValue('--stacked').trim() === '1'
-    const pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2000000 / (w * h)))
+    const pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2073600 / (w * h)))
     canvas.width = Math.round(w * pixelRatio)
     canvas.height = Math.round(h * pixelRatio)
     gl.viewport(0, 0, canvas.width, canvas.height)
@@ -333,7 +340,8 @@ function createRenderer(canvas, frames) {
     })
   }
   resize()
-  function draw(a, b, p, t, blend) {
+  const movie = createCycles(gl, refresh)
+  function draw(a, b, p, t, blend, playing) {
     if (!crop) return
     const air = weatherAt(a, b, p)
     const inCloud =
@@ -351,9 +359,18 @@ function createRenderer(canvas, frames) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
+    const aspect = canvas.width / canvas.height
+    const local = a === 1 && b === 1 ? (t % cycle) - orbitStart : null
+    const insert = movie?.frame(local, playing, aspect, stacked)
     gl.useProgram(film.result)
-    const orbit =
-      a === 1 && b === 1 ? orbitCamera((t % cycle) - orbitStart, canvas.width / canvas.height, stacked) : null
+    gl.uniform1i(u.negative, 7)
+    gl.uniform1f(u.exposureMix, insert?.blend ?? 0)
+    if (insert) {
+      gl.uniform4fv(u.gate, insert.rect)
+      gl.uniform4fv(u.sphere, insert.earth)
+      gl.uniform2fv(u.sourceSun, insert.sun)
+    }
+    const orbit = local !== null ? orbitCamera(local, aspect, stacked) : null
     if (orbit) {
       gl.uniform4fv(u.globe, orbit.globe)
       gl.uniform2fv(u.sunEnd, orbit.sun)
@@ -372,8 +389,8 @@ function createRenderer(canvas, frames) {
     gl.bindTexture(gl.TEXTURE_2D, vapor)
     gl.uniform1i(u.inCloud, inCloud ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
-    weather(air, t)
-    if (orbit?.visible) station(orbit, t)
+    weather(air, t, insert)
+    if (orbit?.visible && !insert) station(orbit, t)
   }
-  return { resize, upload, draw }
+  return { resize, upload, draw, movie }
 }
