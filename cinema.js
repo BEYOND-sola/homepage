@@ -1,6 +1,6 @@
-import { filmVertex, filmFragment } from './lighting.js?v=stream1'
-import { createCycles } from './cycles.js?v=return1'
-import { createWeather, weatherAt } from './weather.js?v=stream1'
+import { filmVertex, filmFragment } from './lighting.js?v=return2'
+import { createCycles } from './cycles.js?v=return2'
+import { createWeather, weatherAt } from './weather.js?v=return2'
 import { cameraTime, orbitCamera, orbitDuration, pullDuration, holdDuration } from './orbit.js?v=return1'
 import { cloudFragment } from './clouds.js?v=weather'
 

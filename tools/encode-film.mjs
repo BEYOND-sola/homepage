@@ -13,6 +13,7 @@ const midpoint = count / 2
 const root = resolve(process.argv[2])
 const destination = resolve(process.argv[3] || 'assets/orbit-cycles.mp4')
 const stream = join(dirname(destination), 'orbit-stream.mp4')
+const low = join(dirname(destination), 'orbit-low.mp4')
 const ffmpeg = process.env.FFMPEG || 'ffmpeg'
 
 for (const [pass, start] of [
@@ -62,6 +63,13 @@ const compact = [
   '[rgb][matte]vstack,' + colour + '[film]',
 ].join(';')
 
+const small = [
+  '[0:v]split[a][b]',
+  '[a]crop=1920:1080:0:0,scale=960:540:flags=area,setsar=1[rgb]',
+  '[b]crop=1920:1080:0:1080,scale=480:270:flags=area,setsar=1,pad=960:270:0:0[matte]',
+  '[rgb][matte]vstack,' + colour + '[film]',
+].join(';')
+
 const folder = mkdtempSync(join(tmpdir(), 'orbit-'))
 const master = join(folder, 'roundtrip.mp4')
 function run(args) {
@@ -70,14 +78,14 @@ function run(args) {
   })
 }
 
-// Encode each rendition from the lossless composite. Constant keyframe
+// Encode both HD renditions from the lossless composite. Constant keyframe
 // spacing allows precise seeks and two-pass rates keep each file <100 MiB.
-function encode(output, rate, options = []) {
+function encode(output, rate, options = [], input = master) {
   for (const pass of [1, 2]) {
     console.log(output, 'pass', pass)
     run([
       '-i',
-      master,
+      input,
       '-an',
       ...options,
       '-c:v',
@@ -144,6 +152,12 @@ try {
     '-bufsize',
     '1450k',
   ])
+  encode(
+    low,
+    '292k',
+    ['-filter_complex', small, '-map', '[film]', '-maxrate', '329k', '-bufsize', '235k'],
+    destination,
+  )
 } finally {
   rmSync(folder, { recursive: true, force: true })
 }

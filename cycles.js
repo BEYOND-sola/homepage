@@ -176,7 +176,7 @@ function openClip(file, refresh) {
   return state
 }
 
-// Both encodes contain the complete camera path. Keep the last uploaded
+// All encodes contain the complete camera path. Keep the last uploaded
 // frame and its exact matte coordinates until the next sample is ready.
 export function createCycles(gl, refresh, quality = 'high') {
   const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
@@ -188,21 +188,51 @@ export function createCycles(gl, refresh, quality = 'high') {
     uploaded = -1,
     active = false,
     waiting = false
-  let streamStart
+  let streamStart,
+    low = false,
+    starvedAt = null
   const highSupported = limit >= 2160
+  function startStream(small, covered) {
+    stream?.release()
+    // Free bandwidth for the smaller file when an HD transfer stalls.
+    if (small && original && !original.failed && !covered) {
+      original.release()
+      original = null
+    }
+    low = small
+    streamStart = performance.now()
+    starvedAt = null
+    stream = openClip(small ? 'orbit-low.mp4' : 'orbit-stream.mp4', refresh)
+  }
   function prepare(t) {
-    const forceHigh = quality === 'high' && highSupported && !original?.failed
-    if (!forceHigh && !stream) {
-      streamStart = performance.now()
-      stream = openClip('orbit-stream.mp4', refresh)
+    if (quality === 'high' && highSupported && !original?.failed) {
+      original ??= openClip('orbit-cycles.mp4', refresh)
+      return
     }
+    const auto = quality === 'auto'
+    const { saveData, downlink } = navigator.connection ?? {}
+    const covered =
+      original &&
+      !original.failed &&
+      canUseOriginal(bufferedAhead(original.movie.buffered, t), t, source === original)
+    if (!stream) startStream(auto && (saveData || (downlink > 0 && downlink < 2)), covered)
+    const now = performance.now()
+    const ahead = bufferedAhead(stream.movie.buffered, t)
+    if (auto && !low && !stream.failed && !covered && ahead < Math.min(1.5, orbitDuration - t - 0.05)) {
+      starvedAt ??= now
+      // A brief seek is normal. Only give up the 1080p stream if
+      // neither decoder can build a usable lead for several seconds.
+      if (now - starvedAt > 5000) {
+        startStream(true, covered)
+        return
+      }
+    } else starvedAt = null
     if (original || !highSupported) return
-    const ahead = stream ? bufferedAhead(stream.movie.buffered, t) : 0
-    const fast = ahead >= 7 && performance.now() - streamStart < 3500
-    const complete = ahead >= orbitDuration - t - 0.05
-    if (forceHigh || stream?.failed || (!navigator.connection?.saveData && (fast || complete))) {
-      original = openClip('orbit-cycles.mp4', refresh)
-    }
+    // A cached or very fast download can disprove the browser's initial
+    // bandwidth estimate. Keep playing the small rendition during warmup.
+    const fast = ahead >= (low ? 24 : 7) && now - streamStart < 3500
+    const complete = !low && ahead >= orbitDuration - t - 0.05
+    if (stream.failed || (!saveData && (fast || complete))) original = openClip('orbit-cycles.mp4', refresh)
   }
   prepare(0)
   gl.activeTexture(gl.TEXTURE7)
@@ -224,6 +254,7 @@ export function createCycles(gl, refresh, quality = 'high') {
   }
   function setQuality(mode) {
     quality = mode
+    starvedAt = null
     refresh()
   }
   function frame(local, playing, aspect, stacked) {

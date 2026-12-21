@@ -192,7 +192,7 @@ test('old bookmarks keep the same leg and new bookmarks keep the exact playhead'
   assert.equal(restoreTime(-10, 3), 0)
 })
 
-test('high is the default and buffering or changing quality keeps the last Cycles image', (t) => {
+function playerFixture(t) {
   const videos = []
   const createElement = () => {
     const movie = Object.assign(new EventTarget(), {
@@ -202,6 +202,10 @@ test('high is the default and buffering or changing quality keeps the last Cycle
       readyState: 4,
       buffered: { length: 0 },
       canPlayType: () => 'probably',
+      load() {},
+      removeAttribute(name) {
+        delete this[name]
+      },
       play() {
         this.paused = false
         return Promise.resolve()
@@ -230,6 +234,11 @@ test('high is the default and buffering or changing quality keeps the last Cycle
       if (args.at(-1)) calls.push(args.at(-1))
     },
   }
+  return { gl, calls, videos }
+}
+
+test('high is the default and buffering or changing quality keeps the last Cycles image', (t) => {
+  const { gl, calls, videos } = playerFixture(t)
   const movie = createCycles(gl, () => {})
   const high = videos.find((video) => video.src)
   assert.match(high.src, /orbit-cycles\.mp4/)
@@ -261,4 +270,26 @@ test('high is the default and buffering or changing quality keeps the last Cycle
   assert.equal(draw(null), null)
   high.readyState = 1
   assert.equal(draw(0), null)
+})
+
+test('auto tolerates a brief seek and can switch to 540p on a persistently slow link', (t) => {
+  const { gl, calls, videos } = playerFixture(t)
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const movie = createCycles(gl, () => {}, 'auto')
+  const stream = videos.at(-1)
+  stream.currentTime = 28
+  const shot = movie.frame(28, true, 16 / 9, false)
+  stream.readyState = 1
+  now = 900
+  assert.deepEqual(movie.frame(28, true, 16 / 9, false), shot)
+  assert.match(stream.src, /orbit-stream\.mp4/)
+  now = 5600
+  assert.deepEqual(movie.frame(28, true, 16 / 9, false), shot)
+  assert.match(calls.at(-1).src, /orbit-low\.mp4/)
+  assert.equal(stream.src, undefined)
+  assert.equal(movie.waiting, false)
+  movie.setQuality('high')
+  movie.frame(28, true, 16 / 9, false)
+  assert.match(calls.at(-1).src, /orbit-cycles\.mp4/)
 })

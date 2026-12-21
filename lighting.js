@@ -6,14 +6,15 @@ void main() {
   gl_Position = vec4(p*2.-1.,0.,1.);
 }`
 
-// Both streams carry the same 1080-line colour plate. The matte is
-// packed immediately below it at either full size or half resolution.
+// All plates have a 16:9 colour image. A full- or half-size matte
+// sits below it. Derive the boundary from the decoded video width.
 export const orbitMatte = `
 vec3 matteAt(vec2 p) {
   vec2 size=vec2(textureSize(negative,0));
-  vec2 span=(size.y-1080.)*vec2(16./9.,1.);
+  float height=size.x*9./16.;
+  vec2 span=(size.y-height)*vec2(16./9.,1.);
   vec2 texel=clamp(p*span,vec2(.5),span-.5);
-  return texture(negative,(texel+vec2(0.,1080.))/size).rgb;
+  return texture(negative,(texel+vec2(0.,height))/size).rgb;
 }`
 
 export const filmFragment = `#version 300 es
@@ -327,9 +328,11 @@ float coverage(vec2 p) {
 vec3 developed(vec2 uv) {
   const vec2 filmSize=vec2(1.77777778,1.);
   vec2 p=gate.xy+screen*gate.zw;
-  vec2 sampleUV=clamp(p,vec2(.00027,.0005),vec2(.99973,.9995));
+  vec2 size=vec2(textureSize(negative,0));
+  vec2 inset=.5/vec2(size.x,size.x*9./16.);
+  vec2 sampleUV=clamp(p,inset,1.-inset);
   float valid=step(0.,min(p.x,p.y))*step(max(p.x,p.y),1.);
-  float colourHeight=1080./float(textureSize(negative,0).y);
+  float colourHeight=(size.x*9./16.)/size.y;
   vec3 plate=texture(negative,sampleUV*vec2(1.,colourHeight)).rgb*valid;
   vec3 masks=matteAt(sampleUV)*valid;
   float matte=masks.g;
