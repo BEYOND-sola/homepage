@@ -57,17 +57,160 @@ export function filmLayout(time, aspect, stacked) {
   }
 }
 
-// Keep the flight clock authoritative. Fetch bytes while still on the
-// ice, and keep the original 3D renderer available while seeking or
-// buffering. The source has neither an audio stream nor player controls.
-export function createCycles(gl, refresh) {
+// TimeRanges can have holes after restoring a bookmark. Only count
+// contiguous data that the decoder can actually use at this playhead.
+export function bufferedAhead(ranges, time) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) > time + 0.001) break
+    if (ranges.end(i) > time) return ranges.end(i) - time
+  }
+  return 0
+}
+
+// Give the small 1080p stream a head start. The original can take over
+// when it has a safe lead. A short seek should not switch quality twice.
+export function canUseOriginal(ahead, time, selected) {
+  return ahead >= Math.min(selected ? 0.55 : 4, Math.max(0.01, orbitDuration - time - 0.01))
+}
+
+// On a slow, uncached resume, fetch the next independently decodable
+// frame before the flight reaches it. Both encodes use two-second GOPs.
+export function resumePoint(time, latency) {
+  // The fly-through has more motion and needs a longer buffer.
+  const lead = Math.min(4.5, latency + (time >= 8 && time < 23 ? 1.9 : 0.8))
+  const keyframe = 2 * Math.ceil((time + lead) / 2)
+  return keyframe < orbitDuration ? keyframe : time
+}
+
+function openClip(file, refresh) {
+  const opened = performance.now()
   const movie = document.createElement('video')
-  if (!movie.canPlayType('video/mp4; codecs="avc1.640032"') || gl.getParameter(gl.MAX_TEXTURE_SIZE) < 2160)
-    return null
   movie.muted = true
   movie.playsInline = true
   movie.preload = 'auto'
   movie.disablePictureInPicture = true
+  let cue = 0,
+    latency = 0,
+    presented = -1,
+    attempt = null,
+    lastSeek = -Infinity,
+    callback
+  const state = { movie, failed: false, sample, pause, release, prime }
+  const canTrack = 'requestVideoFrameCallback' in movie
+  function watch(_, info) {
+    presented = info.mediaTime
+    callback = movie.requestVideoFrameCallback(watch)
+    if (movie.paused) refresh()
+  }
+  function fail() {
+    state.failed = true
+    pause()
+    refresh()
+  }
+  if (canTrack) callback = movie.requestVideoFrameCallback(watch)
+  movie.addEventListener(
+    'loadedmetadata',
+    () => {
+      latency = (performance.now() - opened) / 1000
+    },
+    { once: true },
+  )
+  const events = ['loadedmetadata', 'seeked', 'loadeddata', 'progress']
+  for (const event of events) movie.addEventListener(event, refresh)
+  movie.addEventListener('error', fail)
+  movie.src = new URL('assets/' + file, import.meta.url).href
+
+  function pause(rewind = false) {
+    if (!movie.paused) movie.pause()
+    if (rewind) {
+      if (movie.readyState >= 1 && movie.currentTime > 0) movie.currentTime = 0
+      presented = -1
+      lastSeek = -Infinity
+      cue = 0
+    }
+  }
+  function release() {
+    pause()
+    if (canTrack) movie.cancelVideoFrameCallback(callback)
+    for (const event of events) movie.removeEventListener(event, refresh)
+    movie.removeEventListener('error', fail)
+    movie.removeAttribute('src')
+    movie.load()
+  }
+  // Browsers cap speculative media downloads. For a restored bookmark
+  // prime its range once, instead of waiting for all the preceding bytes.
+  function prime(time) {
+    if (
+      lastSeek === -Infinity &&
+      time > 0.26 &&
+      movie.readyState >= 1 &&
+      !movie.seeking &&
+      bufferedAhead(movie.buffered, time) === 0
+    ) {
+      lastSeek = performance.now()
+      presented = -1
+      movie.currentTime = time
+    }
+  }
+  function sample(local, playing) {
+    if (state.failed) return null
+    if (!playing) {
+      cue = 0
+      pause()
+    }
+    if (cue > local + 0.025) return null
+    if (playing && movie.paused && !movie.ended && !attempt) {
+      attempt = movie
+        .play()
+        .catch((e) => {
+          if (e.name !== 'AbortError') fail()
+        })
+        .finally(() => {
+          attempt = null
+        })
+    }
+    if (movie.readyState < 1 || movie.seeking) return null
+    const drift = local - movie.currentTime
+    const now = performance.now()
+    if (!playing ? Math.abs(drift) > 0.021 : Math.abs(drift) > 0.26 && now - lastSeek > 1400) {
+      // Request a missing range once on resume. Chasing a moving target
+      // on a slow link would constantly cancel the download in progress.
+      const ahead = bufferedAhead(movie.buffered, local)
+      if (lastSeek === -Infinity || !playing || ahead > 0.25) {
+        const cold = playing && lastSeek === -Infinity && latency > 0.25 && ahead === 0
+        cue = cold ? resumePoint(local, latency) : local
+        if (cue > local) pause()
+        lastSeek = now
+        presented = -1
+        movie.currentTime = cue
+      }
+      return null
+    }
+    if (playing) {
+      const rate = Math.abs(drift) > 0.068 ? 1 + Math.sign(drift) * 0.045 : 1
+      if (movie.playbackRate !== rate) movie.playbackRate = rate
+    }
+    if (movie.readyState < 2) return null
+    const tracked = canTrack && presented >= 0 && Math.abs(movie.currentTime - presented) < 0.12
+    const time = tracked ? presented : Math.floor(movie.currentTime * fps) / fps
+    return Math.abs(time - local) <= 0.18 ? time : null
+  }
+  return state
+}
+
+// Decode at most one stream in steady state. During handoff keep the
+// current picture until the other decoder presents a matching frame.
+export function createCycles(gl, refresh) {
+  const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+  if (limit < 1920 || !document.createElement('video').canPlayType('video/mp4; codecs="avc1.640032"'))
+    return null
+  const stream = openClip('orbit-stream.mp4', refresh)
+  const start = performance.now()
+  const allowOriginal = limit >= 2160 && !navigator.connection?.saveData
+  let original,
+    source,
+    uploaded = -1,
+    active = false
   gl.activeTexture(gl.TEXTURE7)
   const texture = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, texture)
@@ -76,101 +219,71 @@ export function createCycles(gl, refresh) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-
-  let presented = -1,
-    uploaded = -1,
-    attempt = null,
-    lastSeek = -Infinity,
-    active = false,
-    failed = false,
-    callback
-  const canTrack = 'requestVideoFrameCallback' in movie
-  function watch(_, info) {
-    presented = info.mediaTime
-    callback = movie.requestVideoFrameCallback(watch)
-    if (active && movie.paused) refresh()
-  }
-  if (canTrack) callback = movie.requestVideoFrameCallback(watch)
-  movie.addEventListener('loadedmetadata', refresh)
-  movie.addEventListener('seeked', refresh)
-  movie.addEventListener('loadeddata', refresh)
-  movie.addEventListener('error', () => {
-    failed = true
-    refresh()
-  })
-  movie.src = new URL('assets/orbit-cycles.mp4', import.meta.url).href
-
-  function pause() {
-    if (!movie.paused) movie.pause()
+  function pause(rewind = false) {
+    stream.pause(rewind)
+    original?.pause(rewind)
   }
   function release() {
-    active = false
-    pause()
-    if (canTrack) movie.cancelVideoFrameCallback(callback)
-    movie.removeEventListener('loadedmetadata', refresh)
-    movie.removeEventListener('seeked', refresh)
-    movie.removeEventListener('loadeddata', refresh)
-    movie.removeAttribute('src')
-    movie.load()
+    stream.release()
+    original?.release()
     gl.deleteTexture(texture)
   }
   function frame(local, playing, aspect, stacked) {
-    if (failed) return null
+    const t = local ?? 0
+    if (!original && limit >= 2160) {
+      const ahead = bufferedAhead(stream.movie.buffered, t)
+      const fast = ahead >= 7 && performance.now() - start < 3500
+      const complete = ahead >= orbitDuration - t - 0.05
+      if (
+        stream.failed ||
+        (allowOriginal && (fast || complete || (!playing && local !== null && ahead >= 0.5)))
+      ) {
+        original = openClip('orbit-cycles.mp4', refresh)
+      }
+    }
     if (local === null) {
       if (active) {
         active = false
-        pause()
-        if (movie.readyState >= 1) movie.currentTime = 0
-        lastSeek = -Infinity
+        pause(true)
       }
       return null
     }
     active = true
-    if (!playing) pause()
-    if (playing && movie.paused && !movie.ended && !attempt) {
-      attempt = movie
-        .play()
-        .catch((e) => {
-          if (e.name !== 'AbortError') failed = true
-        })
-        .finally(() => {
-          attempt = null
-        })
+    if (original && !original.failed) original.prime(local)
+    const high =
+      original &&
+      !original.failed &&
+      (stream.failed ||
+        !playing ||
+        canUseOriginal(bufferedAhead(original.movie.buffered, local), local, source === original))
+    let clip = high ? original : stream
+    let time = clip.sample(local, playing)
+    if (time === null && high && !stream.failed) {
+      clip = stream
+      time = stream.sample(local, playing)
+    } else if (time !== null) {
+      if (high) stream.pause()
+      else original?.pause()
     }
-    if (movie.readyState < 1) return null
-    const drift = local - movie.currentTime
-    // A slow range request may take many frames. Let it land before
-    // seeking again, and correct small deviations without dropping a GOP.
-    if (!movie.seeking) {
-      const now = performance.now()
-      if (!playing ? Math.abs(drift) > 0.021 : Math.abs(drift) > 0.26 && now - lastSeek > 1400) {
-        lastSeek = now
-        presented = -1
-        movie.currentTime = local
-      } else if (playing) {
-        const rate = Math.abs(drift) > 0.068 ? 1 + Math.sign(drift) * 0.045 : 1
-        if (movie.playbackRate !== rate) movie.playbackRate = rate
-      }
+    if (time === null) {
+      if (uploaded < 0 || Math.abs(uploaded - local) > 0.18) return null
+      time = uploaded
+      clip = source
     }
-    const ready = movie.readyState >= 2 && !movie.seeking
-    let time = uploaded
-    if (ready) {
-      const tracked = canTrack && presented >= 0 && Math.abs(movie.currentTime - presented) < 0.12
-      time = tracked ? presented : Math.floor(movie.currentTime * fps) / fps
-    }
-    if (time < 0 || Math.abs(time - local) > 0.32) return null
     const framing = filmLayout(time, aspect, stacked)
     if (framing.blend === 0) return null
     gl.activeTexture(gl.TEXTURE7)
     gl.bindTexture(gl.TEXTURE_2D, texture)
-    if (uploaded !== time) {
+    if (source !== clip || uploaded !== time) {
       try {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, movie)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, clip.movie)
       } catch {
-        failed = true
-        pause()
+        clip.failed = true
+        clip.pause()
+        refresh()
         return null
       }
+      source = clip
       uploaded = time
     }
     return framing

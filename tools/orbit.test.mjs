@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { orbitCamera, orbitDuration } from '../orbit.js'
-import { filmLayout } from '../cycles.js'
+import { filmLayout, bufferedAhead, canUseOriginal, resumePoint } from '../cycles.js'
 import { navigatorModel } from '../navigator.js'
 
 const parts = navigatorModel()
@@ -131,5 +131,34 @@ test('the Cycles plate is undistorted and covers the frame during the fly-throug
         assert.ok(Math.abs(r / h - orbitCamera(t, aspect, stacked).globe[2]) < 1e-6)
       }
     }
+  }
+})
+
+test('a bookmark needs contiguous data, not buffered seconds from a different shot', () => {
+  const spans = [
+    [0, 4.8],
+    [9, 13],
+    [24, 29.4],
+  ]
+  const ranges = { length: spans.length, start: (i) => spans[i][0], end: (i) => spans[i][1] }
+  assert.equal(bufferedAhead(ranges, 6), 0)
+  assert.equal(bufferedAhead(ranges, 13), 0)
+  assert.equal(bufferedAhead(ranges, 10), 3)
+  assert.ok(canUseOriginal(bufferedAhead(ranges, 25), 25, false))
+  assert.ok(!canUseOriginal(bufferedAhead(ranges, 28), 28, false))
+  assert.ok(canUseOriginal(bufferedAhead(ranges, 28), 28, true))
+  assert.ok(!canUseOriginal(bufferedAhead(ranges, 29.3), 29.3, true))
+  assert.ok(canUseOriginal(1.5, 36.5, false))
+})
+
+test('a slow resume fetches an upcoming keyframe without crossing the cut', () => {
+  assert.equal(resumePoint(23.5, 0.75), 26)
+  assert.equal(resumePoint(26.3, 0.9), 28)
+  assert.equal(resumePoint(37.2, 1.1), 37.2)
+  for (let i = 0; i < 38 * 24; i++) {
+    const time = i / 24,
+      cue = resumePoint(time, 4)
+    assert.ok(cue >= time && cue < orbitDuration)
+    if (cue !== time) assert.equal(cue % 2, 0)
   }
 })

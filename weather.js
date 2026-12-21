@@ -1,3 +1,5 @@
+import { orbitMatte } from './lighting.js?v=stream1'
+
 // Particles use the flight clock so a bookmark restores the same gust,
 // including the motion blur and depth of field at the front of the lens.
 const billboard = `
@@ -108,6 +110,7 @@ in vec2 uv;
 in vec4 tint;
 in float width,trailLength;
 uniform sampler2D negative;
+${orbitMatte}
 uniform vec2 viewport;
 uniform vec4 gate;
 uniform float exposureMix;
@@ -126,7 +129,7 @@ void main() {
     vec2 p=gl_FragCoord.xy/viewport;
     p=gate.xy+vec2(p.x,1.-p.y)*gate.zw;
     if(all(greaterThanEqual(p,vec2(0.)))&&all(lessThanEqual(p,vec2(1.))))
-      visible-=texture(negative,vec2(p.x,.5+.5*p.y)).r*exposureMix;
+      visible-=matteAt(p).r*exposureMix;
   }
   color=vec4(light*tint.a*visible,1.);
 }`

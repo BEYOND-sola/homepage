@@ -1,5 +1,5 @@
 import { initChapters } from './chapters.js'
-import { createCinema } from './cinema.js?v=cycles'
+import { createCinema } from './cinema.js?v=stream1'
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]

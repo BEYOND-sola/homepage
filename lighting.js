@@ -6,6 +6,16 @@ void main() {
   gl_Position = vec4(p*2.-1.,0.,1.);
 }`
 
+// Both streams carry the same 1080-line colour plate. The matte is
+// packed immediately below it at either full size or half resolution.
+export const orbitMatte = `
+vec3 matteAt(vec2 p) {
+  vec2 size=vec2(textureSize(negative,0));
+  vec2 span=(size.y-1080.)*vec2(16./9.,1.);
+  vec2 texel=clamp(p*span,vec2(.5),span-.5);
+  return texture(negative,(texel+vec2(0.,1080.))/size).rgb;
+}`
+
 export const filmFragment = `#version 300 es
 precision highp float;
 in vec2 screen;
@@ -309,18 +319,19 @@ vec3 retreat(vec2 uv) {
   return result;
 }
 
-// The upper half of the frame holds premultiplied Cycles colour, the
-// lower half holds the combined (RG) and station-only (B) mattes.
+${orbitMatte}
+// Red and green store total coverage. Blue isolates the station.
 float coverage(vec2 p) {
-  return texture(negative,p*vec2(1.,.5)+vec2(0.,.5)).r;
+  return matteAt(p).r;
 }
 vec3 developed(vec2 uv) {
   const vec2 filmSize=vec2(1.77777778,1.);
   vec2 p=gate.xy+screen*gate.zw;
   vec2 sampleUV=clamp(p,vec2(.00027,.0005),vec2(.99973,.9995));
   float valid=step(0.,min(p.x,p.y))*step(max(p.x,p.y),1.);
-  vec3 plate=texture(negative,sampleUV*vec2(1.,.5)).rgb*valid;
-  vec3 masks=texture(negative,sampleUV*vec2(1.,.5)+vec2(0.,.5)).rgb*valid;
+  float colourHeight=1080./float(textureSize(negative,0).y);
+  vec3 plate=texture(negative,sampleUV*vec2(1.,colourHeight)).rgb*valid;
+  vec3 masks=matteAt(sampleUV)*valid;
   float matte=masks.g;
   vec2 field=(uv-vec2(0.,.69))*aspect+vec2(-.082*sphere.w,-.27+.18*sphere.w);
   vec3 sky=stars(field)+.23*starField(field*37.,.92);

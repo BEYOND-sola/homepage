@@ -1,7 +1,8 @@
 // Mux the foreground and both mattes in one H.264 track. Sharing the
 // presentation timestamp avoids a one-frame fringe during a seek.
-import { statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { statSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { orbitDuration } from '../orbit.js'
 
@@ -85,3 +86,66 @@ execFileSync(
   { stdio: 'inherit' },
 )
 console.log(destination, statSync(destination).size, 'bytes')
+
+// Preserve all 1080 lines of the rendered colour. A smaller averaged
+// matte is enough to block stars and resolve foreground occlusion.
+const stream = join(dirname(destination), 'orbit-stream.mp4')
+const filter = [
+  '[0:v]split[a][b]',
+  '[a]crop=1920:1080:0:0[rgb]',
+  '[b]crop=1920:1080:0:1080,scale=960:540:flags=area,setsar=1,pad=1920:540:0:0[matte]',
+  '[rgb][matte]vstack,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709[film]',
+].join(';')
+const log = mkdtempSync(join(tmpdir(), 'orbit-pass-'))
+try {
+  for (const pass of [1, 2]) {
+    execFileSync(
+      ffmpeg,
+      [
+        '-v',
+        'warning',
+        '-xerror',
+        '-y',
+        '-nostdin',
+        '-i',
+        destination,
+        '-an',
+        '-filter_complex',
+        filter,
+        '-map',
+        '[film]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'slow',
+        '-b:v',
+        '1720k',
+        '-maxrate',
+        '1950k',
+        '-bufsize',
+        '1450k',
+        '-g',
+        String(fps * 2),
+        '-threads',
+        '12',
+        '-sc_threshold',
+        '0',
+        '-pass',
+        String(pass),
+        '-passlogfile',
+        join(log, 'hd-pass'),
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
+        ...(pass === 1 ? ['-f', 'null', '-'] : ['-movflags', '+faststart', stream]),
+      ],
+      { stdio: 'inherit' },
+    )
+  }
+} finally {
+  rmSync(log, { recursive: true, force: true })
+}
+console.log(stream, statSync(stream).size, 'bytes')
