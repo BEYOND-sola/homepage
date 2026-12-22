@@ -667,41 +667,10 @@ article {
   object-position: 55% center;
 }
 .visual.wallpaper img {
-  object-position: 80% center;
-  filter: brightness(0.78);
+  object-position: center;
 }
 article:hover .visual :is(img, canvas) {
   transform: scale(1.055);
-}
-.desktop-mark {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  filter: drop-shadow(0 0 28px #15243c6b);
-}
-.window {
-  width: clamp(94px, 8vw, 128px);
-  aspect-ratio: 1.55;
-  border-radius: 9px;
-  display: flex;
-  gap: 4px;
-  padding: 10px;
-  background: linear-gradient(130deg, #b9d8ff52, #cee2ff05);
-  backdrop-filter: blur(6px);
-  border: 1.5px solid #d0e8ffbc;
-}
-.window i {
-  width: 4px;
-  height: 4px;
-  background: #fff;
-  border-radius: 50%;
-}
-.desktop-mark span {
-  width: 35%;
-  height: 2px;
-  background: #eff7ffde;
-  margin: 7px auto 0;
 }
 .tech {
   gap: 0.65em;

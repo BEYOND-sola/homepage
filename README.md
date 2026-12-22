@@ -63,7 +63,7 @@ node tools/encode-film.mjs ../cycles-orbit
 
 ## 素材
 
-- 冰原、荒原和壁纸项目封面由 ImageGen 为本站生成。轨道场景的静态备用图由 Cycles 渲染帧和本站星空合成。银河预览取自[重邮天协](https://beyond-sola.github.io/)的实时星图。
+- 冰原和荒原由 ImageGen 为本站生成。Codex Wallpaper Engine 项目封面由站主提供。轨道场景的静态备用图由 Cycles 渲染帧和本站星空合成。银河预览取自[重邮天协](https://beyond-sola.github.io/)的实时星图。
 - 背景音乐为阿鲲《开启新征程》，文件为 `assets/journey.mp3`。
 - 地表、夜景和云层贴图来自 [Solar System Scope](https://www.solarsystemscope.com/textures/) 的 Earth Day Map、Earth Night Map 和 Earth Clouds，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。原图经球面投影、通道分离、调色和光照渲染后用于影片和网页。
 - Zalando Sans Expanded 字体使用 [SIL Open Font License](assets/OFL.txt)。
