@@ -1,6 +1,6 @@
 // Mux the foreground and both mattes in one H.264 track. Sharing the
 // presentation timestamp avoids a one-frame fringe during a seek.
-import { statSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, statSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -11,7 +11,12 @@ const count = orbitDuration * fps
 const first = 215
 const midpoint = count / 2
 const root = resolve(process.argv[2])
-const destination = resolve(process.argv[3] || 'assets/orbit-cycles.mp4')
+const header = readFileSync(join(root, 'earth', 'f0000.png'))
+const width = header.readUInt32BE(16)
+if (![1920, 2560].includes(width) || header.readUInt32BE(20) !== (width * 9) / 16)
+  throw new Error('Expected 1080p or 1440p Cycles plates')
+const qhd = width === 2560
+const destination = resolve(process.argv[3] || (qhd ? 'assets/orbit-2k.mp4' : 'assets/orbit-cycles.mp4'))
 const stream = join(dirname(destination), 'orbit-stream.mp4')
 const low = join(dirname(destination), 'orbit-low.mp4')
 const ffmpeg = process.env.FFMPEG || 'ffmpeg'
@@ -51,7 +56,9 @@ const graph = [
   // has a duplicate frame. No reverse seeks are needed in the browser.
   `[outbound]trim=end_frame=${midpoint},setpts=PTS-STARTPTS[pull]`,
   '[inbound]trim=start_frame=1,reverse,setpts=PTS-STARTPTS[push]',
-  '[pull][push]concat=n=2:v=1:a=0,fps=24[film]',
+  // Assign integer frame ticks so rounding the concat end timestamp
+  // cannot cause an fps filter to drop the final return frame.
+  `[pull][push]concat=n=2:v=1:a=0,settb=1/${fps},setpts=N[film]`,
 ].join(';')
 
 // Preserve all 1080 lines of rendered colour. The automatic version can
@@ -76,6 +83,31 @@ function run(args) {
   execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'warning', '-xerror', '-nostdin', '-y', ...args], {
     stdio: 'inherit',
   })
+}
+
+function checkCount(file) {
+  const report = execFileSync(
+    ffmpeg,
+    [
+      '-loglevel',
+      'error',
+      '-nostdin',
+      '-progress',
+      'pipe:1',
+      '-i',
+      file,
+      '-map',
+      '0:v',
+      '-c:v',
+      'copy',
+      '-f',
+      'null',
+      '-',
+    ],
+    { encoding: 'utf8' },
+  )
+  const frames = Number([...report.matchAll(/^frame=(\d+)/gm)].at(-1)?.[1])
+  if (frames !== count) throw Error(`${file} has ${frames} frames, expected ${count}`)
 }
 
 // Encode both HD renditions from the lossless composite. Constant keyframe
@@ -115,6 +147,7 @@ function encode(output, rate, options = [], input = master) {
       ...(pass === 1 ? ['-f', 'null', '-'] : ['-movflags', '+faststart', output]),
     ])
   }
+  checkCount(output)
   console.log(output, statSync(output).size, 'bytes')
 }
 
@@ -130,6 +163,10 @@ try {
     '[film]',
     '-frames:v',
     String(count),
+    '-r',
+    String(fps),
+    '-fps_mode',
+    'cfr',
     '-an',
     '-c:v',
     'libx264',
@@ -141,23 +178,29 @@ try {
     '10',
     master,
   ])
-  encode(destination, '13900k')
-  encode(stream, '1720k', [
-    '-filter_complex',
-    compact,
-    '-map',
-    '[film]',
-    '-maxrate',
-    '1950k',
-    '-bufsize',
-    '1450k',
-  ])
-  encode(
-    low,
-    '292k',
-    ['-filter_complex', small, '-map', '[film]', '-maxrate', '329k', '-bufsize', '235k'],
-    destination,
-  )
+  checkCount(master)
+  if (qhd) {
+    // Keep the full-resolution matte under the 1440p colour plate.
+    encode(destination, '14300k', ['-level:v', '5.1', '-refs', '4'])
+  } else {
+    encode(destination, '13900k')
+    encode(stream, '1720k', [
+      '-filter_complex',
+      compact,
+      '-map',
+      '[film]',
+      '-maxrate',
+      '1950k',
+      '-bufsize',
+      '1450k',
+    ])
+    encode(
+      low,
+      '292k',
+      ['-filter_complex', small, '-map', '[film]', '-maxrate', '329k', '-bufsize', '235k'],
+      destination,
+    )
+  }
 } finally {
   rmSync(folder, { recursive: true, force: true })
 }

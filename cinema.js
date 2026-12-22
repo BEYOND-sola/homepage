@@ -1,5 +1,5 @@
 import { filmVertex, filmFragment } from './lighting.js?v=return2'
-import { createCycles } from './cycles.js?v=return2'
+import { createCycles } from './cycles.js?v=qhd1'
 import { createWeather, weatherAt } from './weather.js?v=return2'
 import { cameraTime, orbitCamera, orbitDuration, pullDuration, holdDuration } from './orbit.js?v=return1'
 import { cloudFragment } from './clouds.js?v=weather'
@@ -57,7 +57,15 @@ function readTime() {
 
 // The camera runs independently of the content panels, including their
 // scroll and dialog states. Save flight time, not a slide number or wall time.
-export function createCinema(canvas, frames, autoPlay, announce, quality = 'high', onBuffering = () => {}) {
+export function createCinema(
+  canvas,
+  frames,
+  autoPlay,
+  announce,
+  quality = 'high',
+  onBuffering = () => {},
+  onFallback = () => {},
+) {
   const meter = document.querySelector('.meter')
   const layer = canvas.parentElement
   const ready = frames.map(() => false)
@@ -134,6 +142,10 @@ export function createCinema(canvas, frames, autoPlay, announce, quality = 'high
       const mapped = haveMaps ? (playing ? Math.min(1, (time - mappedAt) / 0.85) : 1) : 0
       rendered = renderer.draw(a, b, phase, time, mapped, playing)
     }
+    if (quality === 'qhd' && !renderer?.movie?.qhd && !glLost) {
+      setQuality('high')
+      onFallback()
+    }
     const waiting = renderer?.movie?.waiting ?? false
     if (waiting) previous = null
     if (waiting !== buffering) {
@@ -161,8 +173,11 @@ export function createCinema(canvas, frames, autoPlay, announce, quality = 'high
   function setQuality(mode) {
     quality = mode
     renderer?.movie?.setQuality(mode)
+    refresh()
   }
+  let glLost = false
   function setup() {
+    glLost = false
     try {
       renderer = createRenderer(canvas, frames, refresh, quality)
       if (!renderer) return
@@ -181,6 +196,7 @@ export function createCinema(canvas, frames, autoPlay, announce, quality = 'high
   layer.classList.toggle('still', !playing)
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault()
+    glLost = true
     renderer?.movie?.release()
     renderer = null
     showPlate(shown)
@@ -325,12 +341,14 @@ function createRenderer(canvas, frames, refresh, quality) {
   // Reproduce CSS object-fit:cover in image space, including the extra sky
   // above the planet on short phones. Light anchors stay in source coordinates.
   let crop, stacked, cloudWidth, cloudHeight
+  let qhdCanvas = false
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight
     if (!w || !h) return
     stacked = getComputedStyle(canvas).getPropertyValue('--stacked').trim() === '1'
-    const pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2073600 / (w * h)))
+    const budget = qhdCanvas ? 2560 * 1440 : 1920 * 1080
+    const pixelRatio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(budget / (w * h)))
     canvas.width = Math.round(w * pixelRatio)
     canvas.height = Math.round(h * pixelRatio)
     gl.viewport(0, 0, canvas.width, canvas.height)
@@ -358,6 +376,11 @@ function createRenderer(canvas, frames, refresh, quality) {
   resize()
   const movie = createCycles(gl, refresh, quality)
   function draw(a, b, p, t, blend, playing) {
+    const useQhd = a === 1 && b === 1 && Boolean(movie?.qhd)
+    if (qhdCanvas !== useQhd) {
+      qhdCanvas = useQhd
+      resize()
+    }
     if (!crop) return false
     const air = weatherAt(a, b, p)
     const inCloud =

@@ -192,6 +192,8 @@ export function createCycles(gl, refresh, quality = 'high') {
     low = false,
     starvedAt = null
   const highSupported = limit >= 2160
+  // The 1440p colour image and full-size matte share a 2560 x 2880 texture.
+  let qhd = quality === 'qhd' && limit >= 2880
   function startStream(small, covered) {
     stream?.release()
     // Free bandwidth for the smaller file when an HD transfer stalls.
@@ -205,7 +207,16 @@ export function createCycles(gl, refresh, quality = 'high') {
     stream = openClip(small ? 'orbit-low.mp4' : 'orbit-stream.mp4', refresh)
   }
   function prepare(t) {
-    if (quality === 'high' && highSupported && !original?.failed) {
+    if (qhd && original?.failed) {
+      original.release()
+      original = null
+      qhd = false
+    }
+    if (qhd) {
+      original ??= openClip('orbit-2k.mp4', refresh)
+      return
+    }
+    if (quality !== 'auto' && highSupported && !original?.failed) {
       original ??= openClip('orbit-cycles.mp4', refresh)
       return
     }
@@ -253,6 +264,17 @@ export function createCycles(gl, refresh, quality = 'high') {
     gl.deleteTexture(texture)
   }
   function setQuality(mode) {
+    const nextQhd = mode === 'qhd' && limit >= 2880
+    if (qhd !== nextQhd) {
+      // Cancel the old transfer but leave the displayed GPU texture intact.
+      original?.release()
+      original = null
+      if (nextQhd) {
+        stream?.release()
+        stream = null
+      }
+      qhd = nextQhd
+    }
     quality = mode
     starvedAt = null
     refresh()
@@ -315,6 +337,9 @@ export function createCycles(gl, refresh, quality = 'high') {
     pause,
     release,
     setQuality,
+    get qhd() {
+      return qhd
+    },
     get waiting() {
       return waiting
     },

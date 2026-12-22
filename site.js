@@ -1,5 +1,5 @@
 import { initChapters } from './chapters.js'
-import { createCinema } from './cinema.js?v=return2'
+import { createCinema } from './cinema.js?v=qhd1'
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]
@@ -58,6 +58,7 @@ const en = {
   nav: 'Main navigation',
   scenes: 'Background scenes',
   quality: 'Quality',
+  qhd: '2K · 1440p',
   high: 'High',
   auto: 'Auto',
   sound: 'Play music',
@@ -81,6 +82,7 @@ const qualityButton = $('#quality')
 const menu = $('#quality-menu')
 const options = $$('[data-quality]')
 let quality = 'high'
+let qhdFallback = false
 let buffering = false
 let playing = !reduced.matches
 const ticks = $$('.meter b')
@@ -112,8 +114,9 @@ function reflectSound() {
 function reflectQuality() {
   const names = english ? en : zh
   const label = names.quality + ' · ' + names[quality]
-  qualityButton.querySelector('span').textContent = names[quality]
-  qualityButton.title = buffering ? label + local([' · 正在缓冲', ' · Buffering']) : label
+  qualityButton.querySelector('span').textContent = quality === 'qhd' ? '2K' : names[quality]
+  const status = qhdFallback ? local([' · 2K 暂不可用', ' · 2K unavailable']) : ''
+  qualityButton.title = label + status + (buffering ? local([' · 正在缓冲', ' · Buffering']) : '')
   qualityButton.setAttribute('aria-label', qualityButton.title)
   qualityButton.setAttribute('aria-busy', String(buffering))
   for (const button of options)
@@ -136,7 +139,8 @@ function setLanguage(useEnglish) {
   reflectQuality()
 }
 try {
-  if (localStorage.getItem('beyond-quality') === 'auto') quality = 'auto'
+  const saved = localStorage.getItem('beyond-quality')
+  if (options.some((button) => button.dataset.quality === saved)) quality = saved
   english = localStorage.getItem('beyond-language') === 'en'
 } catch {}
 setLanguage(english)
@@ -160,6 +164,12 @@ const cinema = createCinema(
     buffering = waiting
     reflectQuality()
   },
+  () => {
+    // Keep the saved preference so a temporary network failure is retried next visit.
+    quality = 'high'
+    qhdFallback = true
+    reflectQuality()
+  },
 )
 
 function showQuality(open) {
@@ -170,6 +180,7 @@ function showQuality(open) {
 qualityButton.addEventListener('click', () => showQuality(menu.hidden))
 for (const button of options) {
   button.addEventListener('click', () => {
+    qhdFallback = false
     quality = button.dataset.quality
     try {
       localStorage.setItem('beyond-quality', quality)

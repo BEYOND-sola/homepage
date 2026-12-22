@@ -20,7 +20,10 @@ folder, layer, job, *params = args
 folder = Path(folder).resolve()
 target = folder / layer
 target.mkdir(parents=True, exist_ok=True)
-FPS, WIDTH, HEIGHT = 24, 1920, 1080
+FPS = 24
+WIDTH, HEIGHT = (2560, 1440) if "--qhd" in params else (1920, 1080)
+if "--qhd" in params:
+    params.remove("--qhd")
 ASPECT = WIDTH / HEIGHT
 if layer == "earth":
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -402,6 +405,9 @@ def complete(path):
     if not path.is_file() or path.stat().st_size < 1024:
         return False
     with path.open("rb") as image:
+        image.seek(16)
+        if int.from_bytes(image.read(4), "big") != WIDTH or int.from_bytes(image.read(4), "big") != HEIGHT:
+            return False
         image.seek(-12, 2)
         return image.read() == bytes.fromhex("0000000049454e44ae426082")
 
